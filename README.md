@@ -92,6 +92,12 @@ python -m camoufox fetch        # optional: download the browser now, not on the
 claude mcp add fantoma -- fantoma-mcp
 ```
 
+Or install it as a Claude Code plugin, which sets up the MCP server and the Fantoma skill in one step (needs `uv`):
+
+```
+/plugin install fantoma --marketplace Huzy85/fantoma
+```
+
 With nothing else configured, the MCP server runs the browser itself. (If a Fantoma Docker backend is already answering on `127.0.0.1:7860`, it uses that instead, so existing setups keep working. `FANTOMA_MCP_BACKENDS=local` forces the built-in browser.) `fantoma_read` and `fantoma_login` need no LLM. `fantoma_run` and `fantoma_extract` need one, which you point at with environment variables:
 
 ```bash
