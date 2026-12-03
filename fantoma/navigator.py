@@ -12,6 +12,7 @@ from fantoma.dom.markdown import page_to_markdown, aria_text_fallback
 from fantoma.prompt_parts import today_line
 from fantoma.safety import UNTRUSTED_NOTE, wrap_untrusted
 from fantoma.secrets_scope import SecretStore, refusal_message
+from fantoma import step_checker as _step_checker
 from fantoma.dom.aria_diff import aria_diff, aria_snapshot
 from fantoma.dom.page_reads import StepMeter
 from fantoma.dom.refs import page_key
@@ -75,7 +76,7 @@ class NavigatorResult:
     steps_taken: int
     steps_detail: list
     final_url: str
-    failure_reason: str = ""    # "scroll_limit" | "action_cycle" | "dom_stagnant" | "rate_limit" | "login_wall" | "captcha" | "domain_drift" | "llm_empty"
+    failure_reason: str = ""    # "scroll_limit" | "action_cycle" | "dom_stagnant" | "rate_limit" | "login_wall" | "captcha" | "domain_drift" | "llm_empty" | "done_unverified"
     last_actions: list = None   # last 5 actions before stop
     is_placeholder: bool = False  # True when `data` is a synthetic status line, not real extracted content
     replay_steps: list = None   # successful actions as {action, role, name, value} for the action cache (None = not cacheable)
@@ -312,6 +313,7 @@ class Navigator:
             (subtask.instruction or "").split("\n(Already done", 1)[0])
         state_changed = False
         done_rejections = 0
+        checker_unmet = ""   # last NO from the fresh-context checker, cleared on YES
         nudge = ""
 
         for step_num in range(1, max_steps + 1):
@@ -462,6 +464,39 @@ class Navigator:
                             nudge = (f"NOT DONE: {verdict}. Look at the page "
                                      "again and fix it before saying DONE.")
                             break
+
+                    # Fresh-context check: a separate call that sees only the
+                    # task, the actions and the page, not the run's reasoning.
+                    if (requires_action and _step_checker.enabled()
+                            and done_rejections < _MAX_DONE_REJECTIONS):
+                        try:
+                            st = fantoma.get_state()
+                            ok, why = _step_checker.check_done(
+                                subtask.instruction,
+                                [d["action"] for d in steps_detail if d.get("success")],
+                                st.get("aria_tree", ""), st.get("url", current_url), llm)
+                        except Exception:
+                            ok, why = True, ""
+                        checker_unmet = "" if ok else (why or "page does not show the task done")
+                        if not ok:
+                            done_rejections += 1
+                            nudge = (f"NOT DONE: an independent check of the page says "
+                                     f"the task is not finished: {why} Fix it before "
+                                     "saying DONE.")
+                            break
+
+                    # Retries are spent and the checker's last word was NO:
+                    # report failure rather than a success nobody can vouch for.
+                    if checker_unmet:
+                        return NavigatorResult(
+                            status="failed",
+                            data=f"Unverified: {checker_unmet}",
+                            steps_taken=step_num, steps_detail=steps_detail,
+                            final_url=current_url,
+                            failure_reason="done_unverified",
+                            last_actions=[d["action"] for d in steps_detail[-5:]],
+                            is_placeholder=True,
+                        )
 
                     data = self._extract_answer(subtask, fantoma, llm)
                     return NavigatorResult(
