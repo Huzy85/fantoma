@@ -331,6 +331,11 @@ def test_version_strings_match_pyproject():
     sj = json.load(open(os.path.join(root, "server.json")))
     assert sj["version"] == want
     assert all(p["version"] == want for p in sj.get("packages", []))
+    # the Claude Code plugin files carry the version too: a release that forgets them ships a plugin that installs the old package
+    pj = json.load(open(os.path.join(root, ".claude-plugin", "plugin.json")))
+    assert pj["version"] == want
+    mj = json.load(open(os.path.join(root, ".mcp.json")))
+    assert f"fantoma[mcp]=={want}" in mj["mcpServers"]["fantoma"]["args"]
 
 
 # ── server: 5 (open remote guard, block_private at import), 6, L9 ─────

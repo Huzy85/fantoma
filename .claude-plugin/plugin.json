@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "fantoma",
+  "version": "0.13.1",
+  "description": "Accessibility-tree browser for AI agents. Reads pages that block normal fetchers, logs in, extracts data and runs multi-step browser tasks, all on your own machine.",
+  "author": {
+    "name": "Petru",
+    "email": "support@steamvibe.com"
+  },
+  "homepage": "https://github.com/Huzy85/fantoma",
+  "repository": "https://github.com/Huzy85/fantoma",
+  "license": "MIT",
+  "keywords": ["browser", "automation", "mcp", "accessibility", "camoufox", "local-llm"]
+}

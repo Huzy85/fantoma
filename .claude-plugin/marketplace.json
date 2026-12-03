@@ -1,0 +1,15 @@
+{
+  "name": "fantoma",
+  "description": "Fantoma, a local browser for AI agents, as a Claude Code plugin.",
+  "owner": {
+    "name": "Petru",
+    "email": "support@steamvibe.com"
+  },
+  "plugins": [
+    {
+      "name": "fantoma",
+      "source": "./",
+      "description": "Accessibility-tree browser for AI agents: read pages, log in, extract data, run tasks."
+    }
+  ]
+}
