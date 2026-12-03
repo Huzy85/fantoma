@@ -9,6 +9,8 @@
 - `SECURITY.md`: how to report a problem.
 
 ### Fixed
+- `headless="virtual"` failed on a fresh install with "No module named 'browserforge'". Camoufox 0.5.9 no longer installs browserforge; the screen bound now comes from `camoufox.fingerprints`. The Docker image uses virtual display by default, so every session start in a 0.13.1 container failed.
+- Docker image: the fingerprint model Camoufox 0.5.9 installs during `camoufox fetch` goes into fpgen's package folder, which the unprivileged user could not write. The build hands that one folder to the `fantoma` user and fails if the model is not in place afterwards.
 - CI: `camoufox fetch` now gets the workflow's GitHub token. The weekly runs had been failing with a 403 from the anonymous API quota.
 - `test_post_303_clean_lands_with_a_get` waits for the landing URL, not a fixed 1.5 s. It had failed once on a slow runner.
 

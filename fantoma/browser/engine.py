@@ -270,7 +270,10 @@ class BrowserEngine:
         # spoofed screen size to prevent layout mismatches (dialogs off-screen)
         screen = None
         if self.headless == "virtual":
-            from browserforge.fingerprints import Screen
+            # Camoufox 0.5.9 has its own Screen class and no longer installs
+            # browserforge, so importing from there broke every virtual-display
+            # start on a fresh install.
+            from camoufox.fingerprints import Screen
             screen = Screen(min_width=1920, max_width=1920, min_height=1080, max_height=1080)
 
         # Native stealth patches (hardwareConcurrency, buildID, timer precision)

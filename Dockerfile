@@ -52,6 +52,13 @@ RUN pip3 install --no-cache-dir \
 # IP), which once shipped images with no browser. Retry, then fail the build
 # unless a version is really installed. Pass a token to lift the limit:
 #   docker build --secret id=github_token,env=GITHUB_TOKEN .
+#
+# Camoufox 0.5.9 also installs its fingerprint model during fetch, into
+# fpgen's own package directory. That directory belongs to root, and the
+# fetch (like the server) runs as fantoma, so hand over the one folder the
+# model goes in. Without it every browser start failed with "This user
+# cannot read or write fpgen's model file".
+RUN install -d -o fantoma -g fantoma "$(python3 -c "import importlib.util, os; print(os.path.dirname(importlib.util.find_spec('fpgen').origin))")/data"
 USER fantoma
 ENV HOME=/home/fantoma
 RUN --mount=type=secret,id=github_token,required=false,uid=1000 \
@@ -62,7 +69,9 @@ RUN --mount=type=secret,id=github_token,required=false,uid=1000 \
         echo "camoufox fetch failed, retrying in 60 s"; sleep 60; \
     done; \
     python3 -m camoufox active | grep -v "not fetched" \
-        || { echo "Camoufox browser not installed (GitHub rate limit?)"; exit 1; }
+        || { echo "Camoufox browser not installed (GitHub rate limit?)"; exit 1; }; \
+    python3 -c "from camoufox.fpgen_model import is_pinned; raise SystemExit(0 if is_pinned() else 1)" \
+        || { echo "Camoufox fingerprint model not installed"; exit 1; }
 USER root
 
 # Copy Fantoma source (.dockerignore keeps .env, .git and run data out)
