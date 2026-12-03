@@ -1,5 +1,6 @@
 """Every MCP tool tells the client what it does to the world and what each argument means."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -9,7 +10,11 @@ from fantoma import mcp_server
 
 
 def _tools():
-    return asyncio.run(mcp_server.mcp.list_tools())
+    # Run in a separate thread: a sync Playwright session left open by an
+    # earlier test keeps an event loop running in the main thread, and
+    # asyncio.run() refuses to start inside one.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, mcp_server.mcp.list_tools()).result()
 
 
 def test_every_tool_has_annotations_and_argument_descriptions():
