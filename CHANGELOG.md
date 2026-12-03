@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Claude Code plugin files (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.mcp.json`). The version-drift test now covers them.
+- MCP tools carry annotations (read-only and destructive hints), a description on every argument, and server instructions that say page text is untrusted.
+- Opt-in done checker (`FANTOMA_DONE_CHECK=1`): when the navigator says DONE on a task that changes something, one separate call sees only the task, the actions and the final page. Fails open. Measured with the same model as judge on the 20-flow benchmark with the fast path off: 41/60 without it, 39/60 with it, so it is off by default.
+- `SECURITY.md`: how to report a problem.
+
+### Fixed
+- CI: `camoufox fetch` now gets the workflow's GitHub token. The weekly runs had been failing with a 403 from the anonymous API quota.
+- `test_post_303_clean_lands_with_a_get` waits for the landing URL, not a fixed 1.5 s. It had failed once on a slow runner.
+
+### Docs
+- README: the step cost is now a measured figure. Over 1,530 model steps of the flow benchmark a step sent a median of 2,961 characters (mean 3,180, 90th percentile 3,673), roughly 850 tokens, of which the fixed instructions are 487 on a Qwen tokeniser. The old "about 500 tokens" came from one page.
+- Working notes (`PROGRESS.md`, two planning files in `docs/`) and a backup file are no longer in the repository.
+
 ## 0.13.1 — 2026-11-06
 
 ### Changed

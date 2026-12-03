@@ -10,7 +10,7 @@
 <!-- mcp-name: io.github.Huzy85/fantoma -->
 mcp-name: io.github.Huzy85/fantoma
 
-No vision model, no pixel coordinates, no mouse telemetry. A step costs about 500 tokens instead of the 1,000-5,000 a screenshot costs, which is what makes a small model on your own hardware practical.
+No vision model, no pixel coordinates, no mouse telemetry. A step sends about 3,000 characters of text, roughly 850 tokens, measured over 1,530 model steps of the flow benchmark below. The first 490 or so are fixed instructions that a server can cache. A screenshot alone costs 1,000-5,000 tokens, which is what makes a small model on your own hardware practical.
 
 **What that buys you, and what it does not.** Reading pages works on a small local model. In a 31-site run across 9 models, a 35B local MoE scored 30/31, matching the best cheap API models and beating most of them. That run included sites that block conventional scrapers. Multi-step *interaction* is a different story: the same local model completed 1 of 6 login and form flows, while a frontier API model completed all of them. So extraction on your own hardware is real. For interaction, Fantoma now does the common steps itself (log in, search, pick an option, type into a field, tick a box, add a named item to the cart) and checks the page afterwards, so the model is only asked about what code cannot settle. On GitHub's machines with qwen2.5 7B and 14B, those steps pass with no model action at all ([details](#small-models-on-real-sites)). On a 20-flow benchmark of 5-10 step journeys (checkout, sign-up, dialogs, dynamic pages), a 35B local MoE, Gemma 4 26B and DeepSeek's API each went from 30-37 of 60 runs to 60 of 60 in 0.13 ([details](#three-model-flow-benchmark-november-2026)). Open-ended multi-page flows still need a stronger model. Several jobs need no model at all:
 
@@ -56,7 +56,7 @@ result = agent.run("Go to github.com/trending and tell me the top repo")
 | Any AI app can use it | MCP server, one command, no Docker |
 | Logs in without a model | Form fields matched by code; sessions saved encrypted |
 | Common steps without a model | Log in, search, select, type, tick, add to cart: done in code and checked on the page; a model's "done" is checked too |
-| Built for small models | ~500 tokens a step, repeated tasks replayed with no model calls |
+| Built for small models | ~850 tokens a step (measured), repeated tasks replayed with no model calls |
 | Guarded against page-borne instructions | Hidden-text removal, fenced page text, domain allow/block lists |
 
 **Contents:** [Getting Started](#getting-started) · [MCP](#use-it-from-any-llm-mcp) · [Safety](#safety) · [Plugging Things In](#plugging-things-in) · [Knowing It Worked](#knowing-it-worked) · [Reliability](#reliability) · [What It Does](#what-it-does) · [Responsible Use](#responsible-use) · [Login & Signup](#login--signup-no-llm) · [Limitations](#limitations) · [Examples](#examples) · [Troubleshooting](#troubleshooting) · [Docker API](#docker-api) · [Test Results](#test-results) · [Configuration](#configuration) · [Environment Variables](#environment-variables) · [CLI](#cli-commands) · [Contributing](#contributing)

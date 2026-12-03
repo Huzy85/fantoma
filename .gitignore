@@ -79,3 +79,9 @@ fantoma_demo.mp4
 benchmark/results/
 .stage-runs/
 benchmark/overnight-run.log
+
+# Working notes and backups, kept locally, not part of the project
+PROGRESS.md
+docs/IMPROVEMENT-PLAN.md
+docs/COMPETITIVE-ANALYSIS.md
+*.bak-*
