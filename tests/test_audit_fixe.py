@@ -208,7 +208,9 @@ class TestBrowserNeverFollowsA3xx:
         page = _page(ctx)
         page.goto(f"http://localhost:{port}/formok", timeout=10000)
         page.evaluate("document.getElementById('f').submit()")
-        page.wait_for_timeout(1500)
+        # Wait for the landing page, not a fixed time: on a slow CI machine
+        # the POST had not left the browser yet after 1.5 s.
+        page.wait_for_url(f"http://localhost:{port}/after", timeout=15000)
         settle_hops(page)
         assert page.url == f"http://localhost:{port}/after"
         assert [h for h in hits if h[2] == "/after"][0][1] == "GET"

@@ -41,6 +41,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
+        env:
+          # camoufox fetch asks the GitHub API which build to download. Without
+          # a token that call shares the runner's anonymous quota and gets 403.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           pip install -e ".[chromium]"
           python -m playwright install-deps firefox chromium
