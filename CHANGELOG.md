@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.2 — 2026-12-04
 
 ### Added
 - Claude Code plugin files (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.mcp.json`). The version-drift test now covers them.
