@@ -65,6 +65,8 @@ class BrowserEngine:
         self.proxy = proxy  # {"server": "http://host:port"} or "http://host:port" string
         self._humanize = humanize
         self.humanizer = Humanizer() if humanize else None
+        if self.humanizer:
+            self.humanizer.sleep = self.pause
         self._trace = trace
         self._trace_dir = trace_dir or self.DEFAULT_TRACE_DIR
         self._trace_active = False
@@ -123,6 +125,26 @@ class BrowserEngine:
         if self.attached and self.domain_policy.active:
             # Scope the policy to our tabs; the user's own tabs stay untouched.
             self.domain_policy.install(page)
+
+    def pause(self, seconds: float) -> None:
+        """Wait `seconds` while the page keeps loading. The domain policy
+        answers each request from this thread, and only while a Playwright
+        call is running, so a plain sleep freezes every request the page
+        makes: a page that moves on by itself (a redirect in script, a late
+        bundle) would sit still for the whole pause and move the moment the
+        next command touched it."""
+        if seconds <= 0:
+            return
+        end = time.monotonic() + seconds
+        try:
+            page = self._page
+            if page is not None and not page.is_closed():
+                page.wait_for_timeout(seconds * 1000)
+        except Exception:
+            pass
+        left = end - time.monotonic()
+        if left > 0:
+            time.sleep(left)
 
     # Capability checks on the live page object, so callers can branch on
     # what the engine under them offers (Playwright 1.58 on Camoufox has
@@ -327,7 +349,8 @@ class BrowserEngine:
 
         # Apply stealth patches before any page JS runs
         if self._context:
-            from fantoma.browser.stealth import apply_stealth, apply_sw_lock
+            from fantoma.browser.stealth import apply_stealth, apply_sw_lock, mark_isolated_init
+            mark_isolated_init(self._context)
             apply_stealth(self._context)
             apply_sw_lock(self._context)
 

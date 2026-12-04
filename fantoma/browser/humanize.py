@@ -61,10 +61,16 @@ class Humanizer:
         self.action_delay = action_delay
         self.scroll_delay = scroll_delay
         self.reading_pause_range = reading_pause_range
+        # How to wait. The engine sets this to its pause(), which keeps the
+        # browser's requests moving; None means a plain sleep.
+        self.sleep = None
+
+    def _wait(self, seconds: float) -> None:
+        (self.sleep or time.sleep)(seconds)
 
     def action_pause(self):
         """Wait between actions — simulates decision time."""
-        time.sleep(random.uniform(*self.action_delay))
+        self._wait(random.uniform(*self.action_delay))
 
     def type_char_delay(self, prev_char: str = "", curr_char: str = "") -> float:
         """Return delay for one keystroke based on the key pair."""
@@ -75,4 +81,4 @@ class Humanizer:
 
     def reading_pause(self):
         """Simulate reading a page after navigation."""
-        time.sleep(random.uniform(*self.reading_pause_range))
+        self._wait(random.uniform(*self.reading_pause_range))

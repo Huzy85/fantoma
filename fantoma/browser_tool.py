@@ -284,7 +284,12 @@ class Fantoma:
         return webmcp.prompt_block(webmcp.list_tools(page, allow_all=self._webmcp_all), last, page.url)
 
     def evaluate(self, script: str) -> Any:
-        """Execute JavaScript on the current page and return the result."""
+        """Execute JavaScript on the current page and return the result.
+
+        This is the caller's own code and runs with the browser's rights, not
+        the page's: on Camoufox it runs outside the page's world and can step
+        round the service worker lock. Never pass it text that came from a
+        page or a model. No step command or MCP tool exposes it."""
         page = self._engine.get_page()
         return page.evaluate(script)
 

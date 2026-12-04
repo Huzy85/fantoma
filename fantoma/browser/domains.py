@@ -838,6 +838,7 @@ class DomainPolicy:
         # constructor is guarded in the page instead. It throws the same
         # SecurityError a browser throws for a forbidden port.
         try:
-            context.add_init_script(_ws_guard_script(self.allowed, self.blocked, self.block_private))
+            from fantoma.browser.stealth import add_page_script
+            add_page_script(context, _ws_guard_script(self.allowed, self.blocked, self.block_private))
         except Exception as e:
             log.warning("domain policy: could not guard websockets: %s", e)
