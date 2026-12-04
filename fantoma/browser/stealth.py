@@ -13,6 +13,7 @@ Applied via Camoufox launch config and context.add_init_script().
 
 import logging
 import os
+import weakref
 
 log = logging.getLogger("fantoma.stealth")
 
@@ -40,11 +41,17 @@ def get_camoufox_config():
             # Default Camoufox sets this very high (causes Infinity in some checks)
             "privacy.reduceTimerPrecision": True,
             "privacy.resistFingerprinting.reduceTimerPrecision.microseconds": 100,
-            # Service workers off at engine level. Playwright's service_workers="block"
-            # only shadows navigator.serviceWorker.register; a page can still reach
-            # ServiceWorkerContainer.prototype.register, and a worker's fetches are not routed.
-            "dom.serviceWorkers.enabled": False,
+            # dom.serviceWorkers.enabled must stay on. Firefox runs Playwright's
+            # request interception on the service worker intercept path, so with
+            # that pref off no route handler is ever called and the domain policy
+            # sees no request at all (0.12.0 to 0.13.2 shipped that way). Service
+            # workers are stopped by apply_sw_lock() in the page's own world.
         },
+        # Camoufox runs init scripts in an isolated world unless they carry the
+        # "mw:" prefix, and the prefix only works with this option on. The
+        # service worker lock and the WebSocket guard have to run where the
+        # page's scripts run: see add_page_script().
+        "main_world_eval": True,
     }
     # Opt-in stealth kill-switches. Off by default — outright blocking can be a
     # tell on some sites, so Camoufox's spoofing is the default. Turn on for a
@@ -126,6 +133,39 @@ def get_stealth_script():
 })();"""
 
 
+# Contexts whose init scripts land in an isolated world unless prefixed
+# (Camoufox). Patchright and stock Playwright run them in the page's world.
+_ISOLATED_INIT = weakref.WeakSet()
+
+
+def mark_isolated_init(context) -> None:
+    try:
+        _ISOLATED_INIT.add(context)
+    except TypeError:
+        pass
+
+
+def page_world(context, script: str) -> str:
+    """`script` in the form that runs in the page's own JavaScript world."""
+    try:
+        isolated = context in _ISOLATED_INIT
+    except TypeError:
+        isolated = False
+    return "mw:" + script if isolated else script
+
+
+def add_page_script(context, script: str) -> None:
+    """Run `script` before the page's own scripts, in the world they run in,
+    in every page and frame of `context`. A guard a page must not be able to
+    step around has to be installed with this, not with add_init_script: on
+    Camoufox a plain init script changes objects the page never sees."""
+    context.add_init_script(script)
+    prefixed = page_world(context, script)
+    if prefixed != script:
+        # Both worlds: the page's, and the isolated one page.evaluate() runs in.
+        context.add_init_script(prefixed)
+
+
 def apply_stealth(context):
     """Apply JS stealth patches to a browser context.
 
@@ -166,6 +206,6 @@ def apply_sw_lock(context):
     service_workers="block" alone only shadows navigator.serviceWorker.register.
     Not applied to a context Fantoma attached to over cdp_url."""
     try:
-        context.add_init_script(_SW_LOCK_SCRIPT)
+        add_page_script(context, _SW_LOCK_SCRIPT)
     except Exception as e:
         log.warning("Failed to apply service worker lock: %s", e)
