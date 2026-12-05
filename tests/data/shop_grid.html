@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Shop grid</title></head>
+<body>
+<!-- Same markup shape as the saucedemo.com inventory page: the product title
+     is a button, not a link, and every card ends in an identical "Add to cart".
+     Product names and text are our own. -->
+<header><button type="button">Open Menu</button>
+<button type="button" id="cart" aria-label="Cart, empty">cart</button>
+<form><input aria-label="Find" name="q"><button type="button">Search</button></form>
+<select aria-label="Sort products"><option>Name (A to Z)</option><option>Name (Z to A)</option></select>
+</header>
+<main>
+<div class="inventory_list">
+<div class="inventory_item"><div class="inventory_item_img"><a href="#" id="item_0_img_link" role="button" aria-label="View details for Canvas Backpack"><img alt="Canvas Backpack" class="inventory_item_img" src="data:,"></a></div><div class="inventory_item_description"><div class="inventory_item_label"><a href="#" id="item_0_title_link" role="button" aria-label="View details for Canvas Backpack"><div class="inventory_item_name">Canvas Backpack</div></a><div class="inventory_item_desc">Carries a laptop and a change of clothes.</div></div><div class="pricebar"><div class="inventory_item_price">$29.99</div><button class="btn btn_inventory" onclick="toggle(this)">Add to cart</button></div></div></div>
+<div class="inventory_item"><div class="inventory_item_img"><a href="#" id="item_1_img_link" role="button" aria-label="View details for Bike Light"><img alt="Bike Light" class="inventory_item_img" src="data:,"></a></div><div class="inventory_item_description"><div class="inventory_item_label"><a href="#" id="item_1_title_link" role="button" aria-label="View details for Bike Light"><div class="inventory_item_name">Bike Light</div></a><div class="inventory_item_desc">Three modes, one battery included.</div></div><div class="pricebar"><div class="inventory_item_price">$9.99</div><button class="btn btn_inventory" onclick="toggle(this)">Add to cart</button></div></div></div>
+<div class="inventory_item"><div class="inventory_item_img"><a href="#" id="item_2_img_link" role="button" aria-label="View details for Bolt T-Shirt"><img alt="Bolt T-Shirt" class="inventory_item_img" src="data:,"></a></div><div class="inventory_item_description"><div class="inventory_item_label"><a href="#" id="item_2_title_link" role="button" aria-label="View details for Bolt T-Shirt"><div class="inventory_item_name">Bolt T-Shirt</div></a><div class="inventory_item_desc">Grey cotton with a red bolt.</div></div><div class="pricebar"><div class="inventory_item_price">$15.99</div><button class="btn btn_inventory" onclick="toggle(this)">Add to cart</button></div></div></div>
+<div class="inventory_item"><div class="inventory_item_img"><a href="#" id="item_3_img_link" role="button" aria-label="View details for Fleece Jacket"><img alt="Fleece Jacket" class="inventory_item_img" src="data:,"></a></div><div class="inventory_item_description"><div class="inventory_item_label"><a href="#" id="item_3_title_link" role="button" aria-label="View details for Fleece Jacket"><div class="inventory_item_name">Fleece Jacket</div></a><div class="inventory_item_desc">Quarter zip, warm on a cold platform.</div></div><div class="pricebar"><div class="inventory_item_price">$49.99</div><button class="btn btn_inventory" onclick="toggle(this)">Add to cart</button></div></div></div>
+<div class="inventory_item"><div class="inventory_item_img"><a href="#" id="item_4_img_link" role="button" aria-label="View details for Baby Onesie"><img alt="Baby Onesie" class="inventory_item_img" src="data:,"></a></div><div class="inventory_item_description"><div class="inventory_item_label"><a href="#" id="item_4_title_link" role="button" aria-label="View details for Baby Onesie"><div class="inventory_item_name">Baby Onesie</div></a><div class="inventory_item_desc">Soft rib snap for small testers.</div></div><div class="pricebar"><div class="inventory_item_price">$7.99</div><button class="btn btn_inventory" onclick="toggle(this)">Add to cart</button></div></div></div>
+<div class="inventory_item"><div class="inventory_item_img"><a href="#" id="item_5_img_link" role="button" aria-label="View details for Red T-Shirt (Test)"><img alt="Red T-Shirt (Test)" class="inventory_item_img" src="data:,"></a></div><div class="inventory_item_description"><div class="inventory_item_label"><a href="#" id="item_5_title_link" role="button" aria-label="View details for Red T-Shirt (Test)"><div class="inventory_item_name">Red T-Shirt (Test)</div></a><div class="inventory_item_desc">Bright enough to stop traffic.</div></div><div class="pricebar"><div class="inventory_item_price">$15.99</div><button class="btn btn_inventory" onclick="toggle(this)">Add to cart</button></div></div></div>
+</div>
+<h2>Staff</h2>
+<table><tbody>
+<tr><td>Ana Pop</td><td>In post</td><td><button>Edit</button> <button onclick="this.closest('tr').remove()">Delete</button></td></tr>
+<tr><td>Ben Okoro</td><td>In post</td><td><button>Edit</button> <button onclick="this.closest('tr').remove()">Delete</button></td></tr>
+<tr><td>Cai Lin</td><td>In post</td><td><button>Edit</button> <button onclick="this.closest('tr').remove()">Delete</button></td></tr>
+</tbody></table>
+<h2>Notes</h2>
+<div id="notes"><span><button onclick="this.parentElement.remove()">Dismiss</button></span><span><button onclick="this.parentElement.remove()">Dismiss</button></span></div>
+<section><p>Looking for something else?</p><button type="button">Search</button></section>
+</main>
+<script>
+var n = 0;
+function toggle(b) {
+  var on = b.textContent === 'Add to cart';
+  b.textContent = on ? 'Remove' : 'Add to cart';
+  n += on ? 1 : -1;
+  document.getElementById('cart').setAttribute('aria-label', n ? 'Cart, ' + n + ' items' : 'Cart, empty');
+}
+</script>
+</body></html>

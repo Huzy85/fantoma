@@ -5,8 +5,11 @@
 Reading pages works on small local models (30/31 sites on a 35B local MoE). Multi-step interaction needs a stronger model: the same local model finished 1 of 6 flows, a frontier model finished 6 of 6. Trust `verified` over `success` on results.
 
 ## Use it
+- From a terminal, no LLM needed: `pip install fantoma`, then `fantoma open URL` prints a numbered list of the page's controls; `fantoma click N`, `fantoma type N "text"`, `fantoma select N "option"`, `fantoma press KEY` reply with only what changed; `fantoma snapshot` prints the list again; `fantoma read` gives the page as Markdown; `fantoma close` ends the session. Exit codes: 0 done, 1 failed, 2 bad usage, 3 no session, 4 blocked.
+- Teach a coding agent the commands: `fantoma skill --install claude` (or `codex`, `gemini`, `all`)
 - Install: `pip install "fantoma[mcp]"`, then `claude mcp add fantoma -- fantoma-mcp`
-- MCP tools: `fantoma_read` and `fantoma_login` (no LLM needed), `fantoma_run` and `fantoma_extract` (need an OpenAI-compatible LLM)
+- MCP tools, no LLM needed: `fantoma_open` (numbered list of a page's controls), `fantoma_act` (click, type, select, press, scroll, goto, back; replies with only what changed), `fantoma_snapshot`, `fantoma_close`, `fantoma_read`, `fantoma_login`
+- MCP tools that need an OpenAI-compatible LLM: `fantoma_run`, `fantoma_extract`
 
 ## Docs
 - [README](https://github.com/Huzy85/fantoma/blob/main/README.md): install, MCP setup, safety, limitations, measured results

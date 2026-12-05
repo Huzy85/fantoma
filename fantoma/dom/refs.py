@@ -146,19 +146,21 @@ class RefRegistry:
             exact = [c for c in cands if (c.href, c.context) == ex]
             pool = exact or cands
             return pool[0] if len(pool) == 1 else None
-        # Look-alikes. The same position among an unchanged number of
-        # look-alikes is the same control.
-        hit = [c for c in cands if c.ordinal == ordinal and c.count == same
-               and (c.href, c.context) == ex]
-        if hit:
-            return hit[0]
-        # The number of look-alikes changed. Only a label that is unique among
-        # them (the link target, or the item a button belongs to) can say which
-        # is which; position alone cannot.
+        # Look-alikes. A label that is unique among them (the link target, or
+        # the item a button belongs to) says which is which whatever happened
+        # to the others: one changed its name, the list was sorted, rows were
+        # added above.
         if any(ex) and sum(1 for g in group if _extras(g) == ex) == 1:
             hit = [c for c in cands if (c.href, c.context) == ex]
             if len(hit) == 1:
                 return hit[0]
+        # Last resort, position: the same place among an unchanged number of
+        # look-alikes. When the number changed, position says nothing, and the
+        # control gets a new number instead of a guessed old one.
+        hit = [c for c in cands if c.ordinal == ordinal and c.count == same
+               and (c.href, c.context) == ex]
+        if hit:
+            return hit[0]
         return None
 
     @staticmethod
@@ -185,6 +187,7 @@ class RefRegistry:
 
 GONE = "gone"
 AMBIGUOUS = "ambiguous"
+SWAPPED = "swapped"
 
 
 def gone_message(number) -> str:
@@ -194,6 +197,11 @@ def gone_message(number) -> str:
 def ambiguous_message(number) -> str:
     return (f"element [{number}] now matches several identical elements, "
             "re-read the page")
+
+
+def swapped_message(number) -> str:
+    return (f"element [{number}] may no longer be the control you were shown "
+            "(its look-alikes changed), re-read the page")
 
 
 def _fold(text: str) -> str:
@@ -289,8 +297,12 @@ def resolve_ref(scope, ref: Ref, empty_name):
             cand = loc.nth(ref.ordinal)
             if not extras or _candidate_matches(cand, ref):
                 return cand, None                  # the original, by position
-        elif n == 1 and not (extras and ref.count > 1):
-            return loc.first, None                 # role+name, one match
+        elif not extras and ref.count > 1:
+            # It was one of several look-alikes with nothing to tell them
+            # apart, and their number changed. Whatever sits at the old
+            # position, or is the only one left, may be a different control
+            # (the first "Delete" went, the second is now the only one).
+            return None, SWAPPED
         if extras:
             same = [i for i in range(n) if _candidate_matches(loc.nth(i), ref)]
             if len(same) == 1:
@@ -300,6 +312,10 @@ def resolve_ref(scope, ref: Ref, empty_name):
         break
     if saw_many:
         return None, AMBIGUOUS
+    if ref.count is not None and ref.count > 1:
+        # A look-alike that no longer answers by role. A lone element with
+        # the same words elsewhere on the page is not it.
+        return None, GONE
 
     # Not reachable by role. Last resorts, each only when exactly one element
     # answers; more than one is a guess.

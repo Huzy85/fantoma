@@ -14,8 +14,10 @@ from typing import Optional, Any
 log = logging.getLogger("fantoma.accessibility")
 
 from fantoma.dom.page_reads import PageSnapshot, read_aria, safe_evaluate
-from fantoma.dom.refs import (AMBIGUOUS, GONE, RefRegistry, ambiguous_message,
-                              gone_message, page_key, resolve_ref)
+from fantoma.dom.rows import annotate_rows
+from fantoma.dom.refs import (AMBIGUOUS, GONE, SWAPPED, RefRegistry,
+                              ambiguous_message, gone_message, page_key,
+                              resolve_ref, swapped_message)
 
 
 def page_title(page) -> str:
@@ -540,7 +542,7 @@ def _apply_aria_attrs(result: dict, attrs_str: str) -> None:
             result[attr] = True
 
 
-def extract_aria(page, max_elements: int = None, max_headings: int = None, task: str = "", previous_elements: list = None, mode: str = "navigate", _shown_out: list = None, element_filter=None, snapshot: "PageSnapshot | None" = None, refs=None) -> str:
+def extract_aria(page, max_elements: int = None, max_headings: int = None, task: str = "", previous_elements: list = None, mode: str = "navigate", _shown_out: list = None, element_filter=None, snapshot: "PageSnapshot | None" = None, refs=None, row_labels: bool = True, dom_order: bool = False) -> str:
     """Extract page content via ARIA accessibility tree.
 
     Returns a numbered element map similar to DOMExtractor but using
@@ -550,6 +552,11 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
       "navigate" — default, current behaviour unchanged.
       "form" — inputs sorted first, max_elements=20, max_headings=5.
       "content" — delegates to extract_aria_content() (text only, no numbered elements).
+
+    row_labels: label repeated controls from the row they sit in (dom/rows.py).
+    dom_order: list the chosen elements in page order, not ranking order. A
+    calling agent reads the list as a page; the navigator's small model has
+    always been given ranking order, so this is off unless asked for.
 
     element_filter, if given, receives the chosen elements before they are
     numbered and returns the ones to keep. Filtering after numbering shifted
@@ -784,7 +791,19 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
             shown = interactive[:_pool]
         if element_filter:
             shown = element_filter(shown)
-        shown = _group_options(shown[:_max_el])
+        shown = shown[:_max_el]
+        # After the ordinals, so a label is given to the right look-alike.
+        # It replaces the guess from the link above where the row has one. After
+        # pruning, and only for look-alikes with a member on the list: each
+        # group is one call into the page, and on a page of 1,400 controls
+        # twelve of them cost 1.5 s for labels nobody was shown.
+        if row_labels:
+            annotate_rows(page, interactive, snapshot,
+                          only={(el.get("role", ""), el.get("name", "")) for el in shown})
+        if dom_order and mode != "form":
+            where = {id(el): n for n, el in enumerate(interactive)}
+            shown.sort(key=lambda el: where.get(id(el), 0))
+        shown = _group_options(shown)
 
         new_flags = mark_new_elements(previous_elements or [], shown)
 
@@ -989,6 +1008,9 @@ class AccessibilityExtractor:
         # Element numbers that outlive a single read. See dom/refs.py.
         self.refs = RefRegistry()
         self.last_miss: tuple | None = None   # (number, status) of the last failed lookup
+        # Item labels read from the page (dom/rows.py). Off restores the
+        # labels the navigator's model was measured with.
+        self.row_labels = True
 
     def reset_refs(self) -> None:
         """Start a new task: forget every element number."""
@@ -1019,10 +1041,13 @@ class AccessibilityExtractor:
             return snap
         return None
 
-    def extract(self, page, task: str = "", mode: str = "navigate") -> str:
+    def extract(self, page, task: str = "", mode: str = "navigate",
+                max_elements: int = None, dom_order: bool = False) -> str:
         """Extract page via ARIA tree. Falls back to DOM if empty.
 
         mode: "navigate" (default), "form", or "content".
+        max_elements: cap for this read only (default: the extractor's).
+        dom_order: list in page order (see extract_aria).
         """
         # Content mode: delegate to extract_content, no interactive caching needed
         if mode == "content":
@@ -1032,9 +1057,10 @@ class AccessibilityExtractor:
         self.refs.begin_read()
         shown: list = []
         snap = self._snap_for(page)
-        result = extract_aria(page, self._max_elements, self._max_headings,
+        result = extract_aria(page, max_elements or self._max_elements, self._max_headings,
                               task=task, previous_elements=previous, mode=mode,
                               _shown_out=shown, snapshot=snap, refs=self.refs,
+                              row_labels=self.row_labels, dom_order=dom_order,
                               element_filter=lambda els: self._filter_occluded(page, els))
         from fantoma.dom.frames import collect_all_frame_elements
         main_empty = not result or "Elements: none found" in result
@@ -1464,6 +1490,8 @@ class AccessibilityExtractor:
         """What to tell the model when [number] could not be used."""
         if self.last_miss and self.last_miss[0] == number and self.last_miss[1] == AMBIGUOUS:
             return ambiguous_message(number)
+        if self.last_miss and self.last_miss[0] == number and self.last_miss[1] == SWAPPED:
+            return swapped_message(number)
         return gone_message(number)
 
     def get_element_by_index(self, page, index: int) -> Optional[Any]:

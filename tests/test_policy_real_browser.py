@@ -120,6 +120,28 @@ def _engine(name, **kwargs):
     return e
 
 
+# These two start their own browser, so they run before the shared one below
+# exists: Playwright's sync API allows one running instance per thread.
+@pytest.mark.parametrize("name", ["chromium", "camoufox"])
+def test_a_block_added_to_a_running_browser_is_enforced(port, name):
+    e = _engine(name, allowed_domains="", blocked_domains="", block_private=False)
+    try:
+        page = e._page
+        HITS.clear()
+        page.goto(f"http://127.0.0.2:{port}/s", timeout=15000)      # no rules yet: a local page opens
+        assert _refused_hits()
+        page.goto(f"http://localhost:{port}/blank", timeout=15000)
+        e.refuse_private()
+        HITS.clear()
+        said = page.evaluate("() => fetch('/blank').then(r => 'fetched', e => 'stopped')")
+        assert said == "stopped"                                     # the open page's own request
+        with pytest.raises(Exception):
+            page.goto(f"http://127.0.0.2:{port}/s", timeout=10000)
+        assert not HITS, HITS
+    finally:
+        e.stop()
+
+
 @pytest.fixture(scope="module", params=["chromium", "camoufox"])
 def engine(request):
     # 127.0.0.2 is the refused host: it is not on the allow-list.

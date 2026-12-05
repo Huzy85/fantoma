@@ -33,7 +33,8 @@ class BrowserEngine:
     def __init__(self, headless=True, profile_dir=None, humanize=True, accessibility=True, proxy=None,
                  trace=False, trace_dir=None, browser_engine="camoufox",
                  allowed_domains=None, blocked_domains=None, chromium_full_headless=None,
-                 cdp_url=None, allow_remote_cdp=False, webmcp=False, block_resources=None):
+                 cdp_url=None, allow_remote_cdp=False, webmcp=False, block_resources=None,
+                 block_private=None):
         self.headless = headless
         if block_resources is None:
             from fantoma.browser.blocking import env_enabled
@@ -71,7 +72,10 @@ class BrowserEngine:
         self._trace_dir = trace_dir or self.DEFAULT_TRACE_DIR
         self._trace_active = False
         self._browser_engine = browser_engine
-        self.domain_policy = DomainPolicy.from_env(allowed_domains, blocked_domains)
+        # block_private: refuse local and home-network addresses. None reads
+        # FANTOMA_BLOCK_PRIVATE, as before.
+        self.domain_policy = DomainPolicy.from_env(allowed_domains, blocked_domains,
+                                                   block_private=block_private)
         self._browser = None
         self._context = None
         self._page = None
@@ -145,6 +149,19 @@ class BrowserEngine:
         left = end - time.monotonic()
         if left > 0:
             time.sleep(left)
+
+    def refuse_private(self) -> None:
+        """Turn the local-address block on in a browser that is already
+        running. The site lists it started with are kept."""
+        old = self.domain_policy
+        if old.block_private:
+            return
+        policy = DomainPolicy(old.allowed, old.blocked, strict=old.strict, block_private=True)
+        self.domain_policy = policy
+        # The newest route decides first and it holds the old lists too, so
+        # the earlier policy's route never sees a request it would refuse.
+        for target in (self._owned if self.attached else [self._context]):
+            policy.install(target)
 
     # Capability checks on the live page object, so callers can branch on
     # what the engine under them offers (Playwright 1.58 on Camoufox has

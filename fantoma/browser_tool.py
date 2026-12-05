@@ -18,10 +18,11 @@ from fantoma.browser.form_memory import FormMemory
 from fantoma.browser.observer import inject_observer, collect_mutations, wait_for_dom_stable
 from fantoma.browser.page_state import verify_action, detect_errors
 from fantoma.dom.accessibility import AccessibilityExtractor
+from fantoma.dom.delta import page_words, tree_delta
 from fantoma.dom.markdown import page_to_markdown, aria_text_fallback
 from fantoma.browser.blocks import detect_block_page
 from fantoma.browser.domains import DomainBlocked
-from fantoma.dom.page_reads import reset_stuck
+from fantoma.dom.page_reads import bounded, reset_stuck
 from fantoma.prompt_parts import today_line
 from fantoma.safety import UNTRUSTED_NOTE, wrap_untrusted, scan_for_injection
 from fantoma.config import FantomaConfig
@@ -63,8 +64,13 @@ class Fantoma:
         allow_remote_cdp: bool = False,
         webmcp: bool | str = None,
         block_resources: bool = None,
+        block_private: bool = None,
     ):
         self.config = FantomaConfig()
+        # True refuses local and home-network addresses (also what pages
+        # load). None reads FANTOMA_BLOCK_PRIVATE, which is off for direct
+        # Python use. The step commands turn it on.
+        self._block_private = block_private
         # Hostnames the browser may / may not contact. None falls back to
         # FANTOMA_ALLOWED_DOMAINS / FANTOMA_BLOCKED_DOMAINS. See browser.domains.
         self._allowed_domains = allowed_domains
@@ -138,6 +144,19 @@ class Fantoma:
         # starts; the first action then has no baseline and reports only a
         # URL change, which is correct rather than a guess.
         self._last_tree = None
+        # Plain page text (paragraphs, messages) at the same two moments, so
+        # an action's `delta` can carry a new sentence the list has no row
+        # for. Off unless a step session asks: it is one more pass over the
+        # snapshot and the task-running model never reads `delta`.
+        self.delta_words = False
+        self._words = None
+        self._last_words = None
+        # Page list settings for a caller that drives step by step (the
+        # step commands and MCP tools set them): how many controls one read
+        # lists, and whether they come in page order. None/False keep the
+        # list the task-running model has always been given.
+        self.list_limit: int | None = None
+        self.list_dom_order = False
         self._engine = None
         self._dom = AccessibilityExtractor(
             max_elements=self.config.extraction.max_elements,
@@ -160,6 +179,7 @@ class Fantoma:
             blocked_domains=self._blocked_domains,
             webmcp=self._webmcp,
             block_resources=self._block_resources,
+            block_private=getattr(self, "_block_private", None),
             # Was always on: the config flag never reached the engine, so
             # every click carried a 1-3 s pause even with humanize=False.
             humanize=self.config.browser.humanize,
@@ -172,6 +192,7 @@ class Fantoma:
         state = self.get_state(task=self._task)
         # Baseline for the first action's `changed` comparison.
         self._last_tree = state.get("aria_tree", "")
+        self._last_words = self._words
         return state
 
     def stop(self) -> None:
@@ -182,6 +203,13 @@ class Fantoma:
             except Exception:
                 pass
             self._engine = None
+
+    def refuse_private(self) -> None:
+        """From now on refuse local and home-network addresses, as a browser
+        started with block_private=True does. No way back but a restart."""
+        self._block_private = True
+        if self._engine:
+            self._engine.refuse_private()
 
     def restart(self) -> dict:
         """Restart with a fresh fingerprint. Returns new state."""
@@ -205,8 +233,17 @@ class Fantoma:
         ctx = getattr(self._engine, '_context', None)
         return len(ctx.pages) if ctx else 1
 
-    def get_state(self, mode: str = "navigate", task: str = "") -> dict:
-        """Get current page state: URL, title, ARIA tree, errors, tab count."""
+    def get_state(self, mode: str = "navigate", task: str = "",
+                  max_elements: int = None, hint: str = "",
+                  dom_order: bool = None, baseline: bool = False) -> dict:
+        """Get current page state: URL, title, ARIA tree, errors, tab count.
+
+        max_elements: most controls to list in this read (default
+            `self.list_limit`, else the configured 20).
+        hint: words to rank the list by for this read only ("checkout button").
+        dom_order: list in page order (default `self.list_dom_order`).
+        baseline: the next action's `delta` is measured from this read.
+        """
         page = self._engine.get_page()
         # A crashed or closed tab never answers a snapshot. Say so instead
         # of hanging until the task deadline (measured: 85 s+ on chrome://crash).
@@ -223,8 +260,32 @@ class Fantoma:
         # returned after an action numbers elements the way the model's own
         # view did. Ranked without it, the same box was [0] in one view and
         # [1] in the next.
-        task = task or getattr(self, "_task", "") or ""
-        aria_tree = self._dom.extract(page, task=task, mode=mode)
+        task = hint or task or getattr(self, "_task", "") or ""
+        if max_elements is None:
+            max_elements = getattr(self, "list_limit", None)
+        if dom_order is None:
+            dom_order = getattr(self, "list_dom_order", False)
+        extra = {}
+        if max_elements:
+            extra["max_elements"] = int(max_elements)
+        if dom_order:
+            extra["dom_order"] = True
+        if getattr(self, "delta_words", False) and mode != "content":
+            # One snapshot read, shared by the list and the page text.
+            snap = self._dom.begin_step(page)
+            try:
+                aria_tree = self._dom.extract(page, task=task, mode=mode, **extra)
+                try:
+                    self._words = page_words(snap.aria())
+                except Exception:
+                    self._words = None
+            finally:
+                self._dom.end_step()
+        else:
+            aria_tree = self._dom.extract(page, task=task, mode=mode, **extra)
+        if baseline:
+            self._last_tree = aria_tree
+            self._last_words = getattr(self, "_words", None)
         errors = detect_errors(page)
         status = getattr(self._engine, "last_status", None)
         if isinstance(status, int) and status >= 400 and getattr(self._engine, "_last_status_url", "") == page.url:
@@ -332,7 +393,14 @@ class Fantoma:
         tree = state.get("aria_tree", "")
         url_changed = pre_url is not None and state["url"] != pre_url
         dom_changed = self._last_tree is not None and tree != self._last_tree
+        # What changed, for a caller that already holds the list: a few
+        # lines instead of the whole page again. `state` still carries the
+        # full list for callers that want it.
+        words = getattr(self, "_words", None) if getattr(self, "delta_words", False) else None
+        delta = tree_delta(self._last_tree, tree, pre_url, state["url"],
+                           words_before=getattr(self, "_last_words", None), words_after=words)
         self._last_tree = tree
+        self._last_words = words
         # Things the page did that the tree does not show: a dialog that
         # was answered for the model, a tab the site opened on its own.
         notes: list[str] = []
@@ -353,6 +421,7 @@ class Fantoma:
             "url_changed": url_changed,
             "errors": state["errors"],
             "notes": notes,
+            "delta": delta,
             "state": state,
         }
 
@@ -527,6 +596,10 @@ class Fantoma:
             return self._action_result(False, pre_url)
         return self._action_result(True, pre_url)
 
+    def pause(self, seconds: float) -> None:
+        """Wait while the page keeps loading (see BrowserEngine.pause)."""
+        self._engine.pause(seconds)
+
     def navigate(self, url: str) -> dict:
         """Navigate to a URL."""
         reset_stuck()
@@ -555,12 +628,14 @@ class Fantoma:
         """Open a new tab and navigate to url."""
         self._engine.new_tab(url)
         wait_for_dom_stable(self._engine.get_page())
-        return {"state": self.get_state()}
+        # The list returned is the one the caller now holds, so the next
+        # action's change report is measured from it, not from the old tab.
+        return {"state": self.get_state(baseline=True)}
 
     def switch_tab(self, tab: int | str) -> dict:
         """Switch to a tab by index."""
         self._engine.switch_tab(tab)
-        return {"state": self.get_state()}
+        return {"state": self.get_state(baseline=True)}
 
     def close_tab(self, tab: int | str = None) -> dict:
         """Close a tab. Defaults to current."""
@@ -568,18 +643,28 @@ class Fantoma:
             self._engine.close_tab(tab)
         else:
             self._engine.close_tab()
-        return {"state": self.get_state()}
+        return {"state": self.get_state(baseline=True)}
 
     def list_tabs(self) -> list[dict]:
-        """List open tabs with index and URL."""
+        """List open tabs: index, URL, and which one is in use (`current`)."""
         ctx = getattr(self._engine, '_context', None)
+        here = self._engine.get_page()
         if not ctx:
-            page = self._engine.get_page()
-            return [{"index": 0, "url": page.url}]
+            return [{"index": 0, "url": here.url, "current": True}]
         pages = ctx.pages
         if getattr(self._engine, "attached", False) is True:
             pages = self._engine.tabs()  # attached: never list the user's tabs
-        return [{"index": i, "url": p.url} for i, p in enumerate(pages)]
+        return [{"index": i, "url": p.url, "current": p is here} for i, p in enumerate(pages)]
+
+    def page_text(self, limit: int = 4000) -> str:
+        """The first `limit` characters of the visible text of the page, or
+        "" when it cannot be read. Enough to tell a bot check from content."""
+        try:
+            page = self._engine.get_page()
+            text = bounded(lambda: page.inner_text("body"), label="page text")
+        except Exception:
+            return ""
+        return text[:limit] if isinstance(text, str) else ""
 
     # ── High-level operations ────────────────────────────────
 

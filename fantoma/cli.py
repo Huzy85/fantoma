@@ -1070,8 +1070,29 @@ def _skill_source() -> Path:
     return Path(__file__).parent / "skills" / "fantoma" / "SKILL.md"
 
 
-def cmd_skill(install_dir=None, force=False):
-    """Print the bundled Agent Skills file, or copy it to DIR/fantoma/SKILL.md."""
+# Where each coding agent looks for skills, under the home folder or a
+# project. Checked against each agent's own docs on 2026-12-04: Claude Code
+# reads .claude/skills, Codex reads .agents/skills, Gemini CLI reads
+# .gemini/skills (and .agents/skills too).
+SKILL_FOLDERS = {"claude": ".claude/skills", "codex": ".agents/skills", "gemini": ".gemini/skills"}
+
+
+def skill_targets(where: str, project: bool = False) -> list[Path]:
+    """The skills folders `--install WHERE` means: an agent's name, `all`, or
+    any folder path."""
+    if where == "all":
+        names = list(SKILL_FOLDERS)
+    elif where in SKILL_FOLDERS:
+        names = [where]
+    else:
+        return [Path(where).expanduser()]
+    base = Path.cwd() if project else Path.home()
+    return [base / SKILL_FOLDERS[n] for n in names]
+
+
+def cmd_skill(install_dir=None, force=False, project=False):
+    """Print the bundled Agent Skills file, or copy it to a skills folder as
+    fantoma/SKILL.md. `install_dir` is claude, codex, gemini, all, or a path."""
     src = _skill_source()
     if not src.is_file():
         print(_red("Bundled SKILL.md not found in this install."), file=sys.stderr)
@@ -1079,16 +1100,27 @@ def cmd_skill(install_dir=None, force=False):
     if not install_dir:
         sys.stdout.write(src.read_text(encoding="utf-8"))
         return
-    dest = Path(install_dir).expanduser() / "fantoma" / "SKILL.md"
-    if dest.exists() and not force:
-        print(_red(f"{dest} already exists. Use --force to overwrite."), file=sys.stderr)
+    skipped = False
+    for folder in skill_targets(install_dir, project):
+        dest = folder / "fantoma" / "SKILL.md"
+        if dest.exists() and not force:
+            print(_red(f"{dest} already exists. Use --force to overwrite."), file=sys.stderr)
+            skipped = True
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        print(f"Installed {dest}")
+    if skipped:
         sys.exit(1)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
-    print(f"Installed {dest}")
 
 
 def main():
+    # Step commands (open, click, type ...) talk to a session keeper and need
+    # none of what the rest of this file loads.
+    from fantoma import stepcli
+    if stepcli.handles(sys.argv[1:]):
+        sys.exit(stepcli.main(sys.argv[1:]))
+
     parser = argparse.ArgumentParser(
         description="Fantoma — the AI browser agent",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1100,8 +1132,15 @@ Commands:
   test fingerprint  Validate Camoufox anti-detection fingerprint
   run "task"      Run a browser task
   read URL        Print a page as clean Markdown (no LLM needed)
-  skill           Print the bundled Agent Skills file (--install DIR to copy it)
+  skill           Print the bundled Agent Skills file (--install claude|codex|gemini|all|DIR)
   (no args)       Interactive mode with /commands
+
+Drive it yourself, one step at a time (no LLM needed; see `fantoma open --help`):
+  open URL        Start a session and list the page as numbered controls
+  snapshot        List the page again (--all, --max N, --for "words", --out FILE)
+  click N | type N "text" | select N "option" | press KEY | scroll [down|up]
+  goto URL | back | tabs | tab N | read | screenshot FILE
+  close           Close the session       sessions   List open sessions
 
 Examples:
   fantoma setup
@@ -1111,6 +1150,7 @@ Examples:
   fantoma run "Go to github.com/trending and tell me the top repo"
   fantoma read https://example.com
   fantoma read https://example.com --json --full
+  fantoma open https://example.com && fantoma click 0 && fantoma close
   fantoma             (starts interactive mode)
 """,
     )
@@ -1137,8 +1177,12 @@ Examples:
                        help="read/run: attach to a Chrome you already run, e.g. "
                             "http://127.0.0.1:9222 or 'auto' (Chromium only; also FANTOMA_CDP_URL)")
 
-    parser.add_argument("--install", default=None, metavar="DIR",
-                       help="skill: copy SKILL.md to DIR/fantoma/SKILL.md")
+    parser.add_argument("--install", default=None, metavar="WHERE",
+                       help="skill: copy SKILL.md where an agent finds it: claude, codex, "
+                            "gemini or all (your home folder), or any DIR (DIR/fantoma/SKILL.md)")
+    parser.add_argument("--project", action="store_true",
+                       help="skill: with claude, codex, gemini or all, install into the "
+                            "current project folder instead of your home folder")
     parser.add_argument("--force", action="store_true",
                        help="skill: overwrite an existing file")
 
@@ -1171,7 +1215,7 @@ Examples:
         cmd_read(args.task, full=args.full, as_json=args.json, selector=args.selector,
                  browser=args.browser, max_chars=args.max_chars, no_links=args.no_links, cdp_url=args.cdp_url)
     elif args.command == "skill":
-        cmd_skill(args.install, args.force)
+        cmd_skill(args.install, args.force, args.project)
     elif args.command == "logs":
         if args.task == "trace" or args.task == "--trace":
             cmd_logs_trace()

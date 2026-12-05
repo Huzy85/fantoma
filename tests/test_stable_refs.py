@@ -184,12 +184,18 @@ def test_second_identical_element_means_refusal(reread):
     assert "re-read the page" in ex.miss_message(n)
 
 
-def test_look_alike_removed_leaves_one_match_which_is_used():
+def test_look_alike_removed_leaves_one_match_which_is_refused():
+    # Until 0.14.0 the one "Save" left was used for either old number. For
+    # the number of the one that went, that is a click on a different
+    # control, and nothing tells the two cases apart. Both are refused now.
     s1, s2 = btn("Save"), btn("Save")
     page, ex = Page([s1, s2]), AccessibilityExtractor()
     nums = read(ex, page)
     page.els = [s2]
-    assert ex.get_element_by_index(page, nums[("button", "Save", 1)]) is s2
+    for ordinal in (0, 1):
+        n = nums[("button", "Save", ordinal)]
+        assert ex.get_element_by_index(page, n) is None
+        assert "re-read the page" in ex.miss_message(n)
 
 
 def test_link_target_picks_among_changed_look_alikes():

@@ -47,7 +47,8 @@ def test_no_private_details_or_em_dash():
 
 def test_every_cli_flag_in_skill_exists():
     text = BUNDLED.read_text()
-    parser_src = (ROOT / "fantoma" / "cli.py").read_text()
+    parser_src = ((ROOT / "fantoma" / "cli.py").read_text()
+                  + (ROOT / "fantoma" / "stepcli.py").read_text())
     for flag in set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", text)):
         if flag in ("--env", "--trace"):
             continue
@@ -81,3 +82,54 @@ def test_install_flag_via_main(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", ["fantoma", "skill", "--install", str(tmp_path)])
     cli.main()
     assert (tmp_path / "fantoma" / "SKILL.md").is_file()
+
+
+def test_skill_teaches_the_step_commands_and_stays_short():
+    text = BUNDLED.read_text()
+    assert len(text.splitlines()) <= 120
+    assert "## Drive it yourself" in text
+    # It opens with when to choose Fantoma, before any how-to.
+    assert text.index("When to choose it") < text.index("## Quick start")
+    from fantoma import stepcli
+    for command in stepcli.COMMANDS:
+        assert re.search(rf"`(fantoma )?{command}\b|fantoma {command}\b", text), command
+    for code in ("0 done", "1 the action failed", "2 bad usage", "3 no open session", "4 blocked"):
+        assert code in text
+    assert "untrusted_web_content" in text and "secrets.env" in text
+    # The same controls as MCP tools, for an agent with no terminal.
+    for tool in ("fantoma_open", "fantoma_snapshot", "fantoma_act", "fantoma_close"):
+        assert f"`{tool}`" in text, tool
+
+
+def test_install_knows_each_agents_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    assert cli.skill_targets("claude") == [tmp_path / "home" / ".claude" / "skills"]
+    assert cli.skill_targets("codex") == [tmp_path / "home" / ".agents" / "skills"]
+    assert cli.skill_targets("gemini") == [tmp_path / "home" / ".gemini" / "skills"]
+    assert cli.skill_targets("codex", project=True) == [tmp_path / ".agents" / "skills"]
+    assert len(cli.skill_targets("all")) == 3
+    assert cli.skill_targets("./claude") == [Path("claude")]
+    assert cli.skill_targets(str(tmp_path / "x")) == [tmp_path / "x"]
+
+
+def test_install_all_writes_three_and_reports_existing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: tmp_path))
+    cli.cmd_skill("claude")
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as e:
+        cli.cmd_skill("all")
+    assert e.value.code == 1
+    out = capsys.readouterr()
+    assert "already exists" in out.err and out.out.count("Installed") == 2
+    for folder in (".claude", ".agents", ".gemini"):
+        assert (tmp_path / folder / "skills" / "fantoma" / "SKILL.md").read_text() == BUNDLED.read_text()
+    cli.cmd_skill("all", force=True)
+    assert capsys.readouterr().out.count("Installed") == 3
+
+
+def test_install_project_flag_from_the_command_line(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["fantoma", "skill", "--install", "gemini", "--project"])
+    cli.main()
+    assert (tmp_path / ".gemini" / "skills" / "fantoma" / "SKILL.md").is_file()

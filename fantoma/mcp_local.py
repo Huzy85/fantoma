@@ -19,6 +19,7 @@ Environment:
     FANTOMA_HEADLESS     true (default), false, or virtual
     FANTOMA_PROXY        proxy URL for all traffic
     FANTOMA_CDP_URL      attach to a running Chrome (http://127.0.0.1:9222 or auto); needs chromium
+    FANTOMA_SESSION_IDLE seconds without a tool call before the browser is closed (default 1800)
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import logging
 import os
 import queue
 import threading
+import time
 
 log = logging.getLogger("fantoma.mcp_local")
 
@@ -74,9 +76,13 @@ class LocalBrowser:
     def __init__(self):
         self._jobs: queue.Queue = queue.Queue()
         self._fantoma = None
+        self._steps = None                 # StepSession over the same browser
+        self._last_used = time.monotonic()
+        self._stopped = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="fantoma-browser",
                                         daemon=True)
         self._thread.start()
+        threading.Thread(target=self._idle_watch, name="fantoma-idle", daemon=True).start()
 
     # ── worker thread ────────────────────────────────────────
 
@@ -85,6 +91,7 @@ class LocalBrowser:
         while True:
             fn, future = self._jobs.get()
             if fn is None:
+                self._stopped.set()
                 break
             if not future.set_running_or_notify_cancel():
                 continue
@@ -92,10 +99,29 @@ class LocalBrowser:
                 future.set_result(fn())
             except BaseException as e:  # noqa: BLE001 — hand every failure back
                 future.set_exception(e)
+            finally:
+                if fn != self._close_if_idle:
+                    self._last_used = time.monotonic()
+
+    def _idle_watch(self):
+        """Close a browser nobody has used for the idle limit, as the step
+        keeper does, so a forgotten session does not sit in memory."""
+        from fantoma.stepd import idle_limit
+        while not self._stopped.wait(min(30.0, max(0.2, idle_limit() / 4))):
+            if (self._fantoma is not None and self._jobs.empty()
+                    and time.monotonic() - self._last_used > idle_limit()):
+                self._jobs.put((self._close_if_idle, concurrent.futures.Future()))
+
+    def _close_if_idle(self):
+        from fantoma.stepd import idle_limit
+        if time.monotonic() - self._last_used > idle_limit() and self._fantoma is not None:
+            log.info("closing the browser: no tool call for %ss", idle_limit())
+            self._close_session()
 
     def call(self, fn, timeout: float):
         """Run fn() on the browser thread and wait for its result."""
         future: concurrent.futures.Future = concurrent.futures.Future()
+        self._last_used = time.monotonic()
         self._jobs.put((fn, future))
         try:
             return future.result(timeout=timeout)
@@ -123,7 +149,22 @@ class LocalBrowser:
             self._fantoma = f
         return self._fantoma
 
+    def steps(self, options: dict | None = None):
+        """The step session over the shared browser. `options` are given by
+        fantoma_open and only count while no browser is running yet."""
+        s = self._steps
+        if s is None or s.browser is None:
+            from fantoma.steps import StepSession
+            s = StepSession({"front": "mcp", **(options or {})}, factory=_step_browser)
+            if self._fantoma is not None:
+                s.adopt(self._fantoma)
+            self._steps = s
+        return s
+
     def _close_session(self):
+        if self._steps is not None:
+            self._steps.release()
+            self._steps = None
         if self._fantoma is not None:
             try:
                 self._fantoma.stop()
@@ -224,12 +265,60 @@ def read(url: str, main_only: bool, include_links: bool, selector: str,
     lb = local_browser()
 
     def job():
+        if not url and not lb.session_active:
+            return {"success": False, "error": "no page is open: give a url, or call fantoma_open first"}
         f = lb.session()
-        return {"success": True, **f.read(url, main_only=main_only,
+        return {"success": True, **f.read(url or None, main_only=main_only,
                                           include_links=include_links,
                                           selector=selector, max_chars=max_chars)}
 
     return _guarded(lb, job, 180)
+
+
+def _step_browser(**kwargs):
+    """The browser a step session starts: the server's own settings (browser,
+    headless mode, proxy, LLM for a later fantoma_extract) with the step
+    session's safety settings on top."""
+    from fantoma.browser_tool import Fantoma
+    settings = {**kwargs, **llm_settings(), **browser_settings()}
+    return Fantoma(**settings)
+
+
+_STEP_FAILED = 1   # stepd.FAILED, without importing it for one number
+
+
+def step(cmd: str, args: dict, timeout: float = 180) -> dict:
+    """Run one step command (see fantoma.steps) on the shared session.
+    Returns that module's reply: ok, text, code, error, url."""
+    lb = local_browser()
+
+    def job():
+        s = lb.steps((args or {}).get("options") if cmd == "open" else None)
+        reply = s.handle(cmd, args)
+        # A browser the step session started is the shared one from now on.
+        lb._fantoma = s.browser
+        return reply
+
+    reply = _guarded(lb, job, timeout)
+    if "ok" not in reply:   # _guarded's own failure shape: a hang or a crash
+        reply = {"ok": False, "code": _STEP_FAILED, "text": "", "url": "",
+                 "error": f"{reply.get('error') or 'the browser failed'}. "
+                          "Call fantoma_open to start again."}
+    return reply
+
+
+def close_session() -> dict:
+    """Close the shared browser. Says whether one was open."""
+    lb = local_browser()
+    was_open = lb.session_active
+
+    def job():
+        lb._close_session()
+        return {"success": True}
+
+    done = _guarded(lb, job, 60)
+    return {"success": bool(done.get("success")), "was_open": was_open,
+            "error": done.get("error") or ""}
 
 
 def health() -> dict:

@@ -504,13 +504,16 @@ class DomainPolicy:
         return verdict
 
     @classmethod
-    def from_env(cls, allowed=None, blocked=None) -> "DomainPolicy":
-        """Explicit arguments win; otherwise FANTOMA_ALLOWED_DOMAINS and
-        FANTOMA_BLOCKED_DOMAINS (comma-separated) are used."""
+    def from_env(cls, allowed=None, blocked=None, block_private=None) -> "DomainPolicy":
+        """Explicit arguments win; otherwise FANTOMA_ALLOWED_DOMAINS,
+        FANTOMA_BLOCKED_DOMAINS (comma-separated) and FANTOMA_BLOCK_PRIVATE
+        are used."""
+        if block_private is None:
+            block_private = os.environ.get("FANTOMA_BLOCK_PRIVATE", "").strip().lower() in ("1", "true", "yes")
         return cls(
             allowed if allowed is not None else os.environ.get("FANTOMA_ALLOWED_DOMAINS", ""),
             blocked if blocked is not None else os.environ.get("FANTOMA_BLOCKED_DOMAINS", ""),
-            block_private=os.environ.get("FANTOMA_BLOCK_PRIVATE", "").strip().lower() in ("1", "true", "yes"),
+            block_private=block_private,
         )
 
     @property

@@ -53,13 +53,14 @@ result = agent.run("Go to github.com/trending and tell me the top repo")
 | Reads any page as clean Markdown | `fantoma read URL`, no LLM, hidden text removed, bot walls reported as `blocked` |
 | Works with any model | Any OpenAI-compatible endpoint: Ollama, llama.cpp, vLLM, or a cloud API |
 | Stealth browsers | [Camoufox](https://github.com/daijro/camoufox) (Firefox) by default, [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python) (Chromium) optional |
+| Your agent drives it itself | `fantoma open URL`, then `click`, `type`, `snapshot`: terminal commands with plain text replies, no second model |
 | Any AI app can use it | MCP server, one command, no Docker |
 | Logs in without a model | Form fields matched by code; sessions saved encrypted |
 | Common steps without a model | Log in, search, select, type, tick, add to cart: done in code and checked on the page; a model's "done" is checked too |
 | Built for small models | ~850 tokens a step (measured), repeated tasks replayed with no model calls |
 | Guarded against page-borne instructions | Hidden-text removal, fenced page text, domain allow/block lists |
 
-**Contents:** [Getting Started](#getting-started) · [MCP](#use-it-from-any-llm-mcp) · [Safety](#safety) · [Plugging Things In](#plugging-things-in) · [Knowing It Worked](#knowing-it-worked) · [Reliability](#reliability) · [What It Does](#what-it-does) · [Responsible Use](#responsible-use) · [Login & Signup](#login--signup-no-llm) · [Limitations](#limitations) · [Examples](#examples) · [Troubleshooting](#troubleshooting) · [Docker API](#docker-api) · [Test Results](#test-results) · [Configuration](#configuration) · [Environment Variables](#environment-variables) · [CLI](#cli-commands) · [Contributing](#contributing)
+**Contents:** [Getting Started](#getting-started) · [Drive It From Your Agent](#drive-it-from-your-agent) · [MCP](#use-it-from-any-llm-mcp) · [Safety](#safety) · [Plugging Things In](#plugging-things-in) · [Knowing It Worked](#knowing-it-worked) · [Reliability](#reliability) · [What It Does](#what-it-does) · [Responsible Use](#responsible-use) · [Login & Signup](#login--signup-no-llm) · [Limitations](#limitations) · [Examples](#examples) · [Troubleshooting](#troubleshooting) · [Docker API](#docker-api) · [Test Results](#test-results) · [Configuration](#configuration) · [Environment Variables](#environment-variables) · [CLI](#cli-commands) · [Contributing](#contributing)
 
 ## Getting Started
 
@@ -77,12 +78,86 @@ Using a coding agent (Claude Code, Codex, Cursor)? `npx skills add Huzy85/fantom
 
 **Requirements:** Python 3.10+, Linux or macOS (Windows via WSL).
 
+## Drive It From Your Agent
+
+If you already work inside an agent that can run terminal commands (Claude Code, Codex, Gemini CLI and the like), that agent can drive the browser itself. Fantoma keeps one browser open between commands; each command prints plain text and exits. No second model, no setup.
+
+```bash
+fantoma open https://www.saucedemo.com      # start a session, print the page list
+fantoma type 0 standard_user                # 0 is a number from the list
+fantoma type 1 --secret shop_pass --enter   # typed from the secrets file, never shown to the agent
+fantoma click 15                            # prints only what changed
+fantoma close
+```
+
+The agent reads a short numbered list of the controls on the page, acts on a number, and gets back only what changed:
+
+```text
+$ fantoma type 1 --secret shop_pass --enter
+Typed secret 'shop_pass' into [1] and pressed Enter.
+<untrusted_web_content id="3c1caa8c" source="https://www.saucedemo.com/inventory.html">
+New page.
+Page: Swag Labs
+URL: https://www.saucedemo.com/inventory.html
+
+Elements (28 of 28):
+
+[banner]
+[3] button "Open Menu"
+[4] button "Cart, empty"
+[5] combobox "Sort products" (selected: "Name (A to Z)")
+...
+[main]
+[12] button "Add to cart" (in: Sauce Labs Backpack)
+[15] button "Add to cart" (in: Sauce Labs Bike Light)
+[18] button "Add to cart" (in: Sauce Labs Bolt T-Shirt)
+...
+</untrusted_web_content id="3c1caa8c">
+
+$ fantoma click 15
+Clicked [15].
+<untrusted_web_content id="1e366e0d" source="https://www.saucedemo.com/inventory.html">
+Changed (+ new, ~ changed, - gone):
++ [31] button "Cart, 1 items"
++ [32] button "Remove"
+- [4] button "Cart, empty"
+- [15] button "Add to cart" (in: Sauce Labs Bike Light)
+</untrusted_web_content id="1e366e0d">
+```
+
+Real output, with the middle of the first list cut for length.
+
+| Command | What it does |
+|---------|--------------|
+| `fantoma open URL` | Start a session and print the page list. `--browser chromium`, `--profile NAME` (keeps cookies), `--headed`, `--proxy URL`, `--allow SITE`, `--block SITE`, `--allow-local`, `--cdp-url URL` |
+| `fantoma snapshot` | Print the list again. `--all` every control, `--max N`, `--for "words"` best matches first, `--out FILE` |
+| `fantoma click N` | Click control N |
+| `fantoma type N "text"` | Type into control N. `--enter` presses Enter after, `--secret NAME` types a stored secret |
+| `fantoma select N "option"` | Choose an option in a dropdown |
+| `fantoma press KEY` | Press a key (Enter, Escape, Tab, a letter) |
+| `fantoma scroll down` | Scroll (`down`, `up`, `left`, `right`) |
+| `fantoma goto URL`, `fantoma back` | Go to an address, or back one page |
+| `fantoma tabs`, `fantoma tab N` | List the tabs, switch to one |
+| `fantoma read` | The open page as Markdown (`--max-chars N`, `--out FILE`). With a URL and no open session it is the one-off `fantoma read URL` |
+| `fantoma screenshot FILE` | Save a picture of the page |
+| `fantoma sessions`, `fantoma close` | List the open sessions, close one (`--all` closes every one) |
+
+Every command takes `--session NAME` (several browsers side by side) and `--json` (the full result). An action takes `--full` to reply with the whole list instead of the change.
+
+- **The list is short.** Up to 40 controls a call. Look-alikes carry the row they sit in, so six "Add to cart" buttons read as `button "Add to cart" (in: Sauce Labs Bike Light)`. Numbers keep their meaning between reads, and a number whose control was swapped for another is refused instead of clicked.
+- **Exit codes an agent can branch on.** 0 done, 1 the action failed, 2 bad usage, 3 no open session, 4 blocked (bot check, login wall, address not allowed). Every failure names the next command to run.
+- **Passwords stay out of the conversation.** Put `NAME=value` lines in `~/.config/fantoma/secrets.env` (mode 600), under a `[https://site.com]` line naming the site they belong to, or set `FANTOMA_SECRET_<NAME>`. `--secret NAME` types the value on that site only; if the page prints it back, the agent sees `<secret:NAME>`.
+- **Page text is fenced.** Everything a website wrote arrives between `<untrusted_web_content>` tags. No step command runs page scripts. Local and private-network addresses are refused unless the session was opened with `--allow-local`.
+- **Nothing is left running.** `fantoma close` ends the browser; a session left alone closes itself after 30 minutes (`FANTOMA_SESSION_IDLE`), and at most 4 run at once (`FANTOMA_MAX_SESSIONS`).
+
+Teach your agent the commands in one step: `fantoma skill --install claude` (or `codex`, `gemini`, `all`) copies a short skill file to the folder that agent reads. Add `--project` to install it into the current project instead of your home folder.
+
 ## Use It From Any LLM (MCP)
 
 Fantoma ships an MCP server, so any MCP client (Claude Code, Claude Desktop, Cursor, or your own agent) can drive a stealth browser.
 
 Coding agents that support [Agent Skills](https://agentskills.io) can load Fantoma's instructions from `skills/fantoma/SKILL.md`.
-`fantoma skill --install ~/.claude/skills` copies the same file into a skills folder.
+`fantoma skill --install claude` copies the same file to where Claude Code looks (`codex`, `gemini` and `all` work too, `--project` installs into the current project, and any folder path is accepted).
 
 **One command, no Docker:**
 
@@ -109,10 +184,14 @@ claude mcp add fantoma \
 
 Other settings: `FANTOMA_LLM_API_KEY`, `FANTOMA_BROWSER=chromium` (needs `pip install "fantoma[chromium]"`), `FANTOMA_HEADLESS=false` to watch it work, `FANTOMA_PROXY`, and `FANTOMA_ALLOWED_DOMAINS` / `FANTOMA_BLOCKED_DOMAINS` (see [Safety](#safety)). In this mode `fantoma_read`, `fantoma_extract` and `fantoma_login` share one browser session, so a login carries over to the next read.
 
-Five tools:
+Nine tools. The first four let the calling model drive the browser itself, one step at a time, the same way as the terminal commands above:
 
 | Tool | What it does | LLM? |
 |---|---|---|
+| `fantoma_open` | Open a page and return a short numbered list of its controls. `allow_local` permits local and home-network addresses | No |
+| `fantoma_act` | Do one thing (click, type, select, press, scroll, goto, back, tab, tabs) and return only what changed. `secret` types a stored password the model never sees | No |
+| `fantoma_snapshot` | The numbered list again; `find` puts the best matches first | No |
+| `fantoma_close` | End the browser session and forget its logins | No |
 | `fantoma_read` | Open a URL and return clean Markdown plus every link. Says when the page is a bot check, error page or login wall instead of real content | No |
 | `fantoma_login` | Fill and submit a login form using code alone, usually in one step | No |
 | `fantoma_extract` | Open a page and pull out data, optionally as JSON matching a JSON Schema | Yes |
@@ -884,7 +963,10 @@ fantoma test full           # Test against 10 real sites
 fantoma test fingerprint    # Validate anti-detection (7 checks)
 fantoma run "task"          # Run a task
 fantoma read URL            # Page as clean Markdown, no LLM (--full, --json, --selector, --no-links)
-fantoma skill              # Print the bundled Agent Skills file (--install DIR copies it)
+fantoma open URL            # Step commands: drive the browser yourself, see "Drive It From Your Agent"
+fantoma snapshot | click N | type N "text" | select N "option" | press KEY | scroll down
+fantoma goto URL | back | tabs | tab N | read | screenshot FILE | sessions | close
+fantoma skill              # Print the bundled Agent Skills file (--install claude|codex|gemini|all|DIR)
 fantoma logs               # View recent activity and errors
 fantoma logs --trace        # List saved Playwright traces
 fantoma                    # Interactive mode

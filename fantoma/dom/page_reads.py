@@ -20,6 +20,7 @@ Three jobs, kept together because they share one set of counters:
 
 import logging
 import os
+import re
 import signal
 import threading
 import time
@@ -116,15 +117,45 @@ def safe_evaluate(page, js: str, arg=None, label: str = "evaluate"):
     return bounded(lambda: page.evaluate(js, arg), label=label)
 
 
+def safe_evaluate_all(locator, js: str, label: str = "evaluate"):
+    """locator.evaluate_all that is counted and bounded. Raises on failure or timeout."""
+    _counts()["evals"] += 1
+    return bounded(lambda: locator.evaluate_all(js), label=label)
+
+
+# The snapshot is YAML. A node whose name holds ": " (or starts with a YAML
+# special character) is written as a single-quoted key, with any quote inside
+# doubled:   - 'link "Sapiens: A Brief History of Humankind"':
+_QUOTED_KEY = re.compile(r"^(\s*- )'((?:[^']|'')*)'(:?)\s*$")
+
+
+def plain_keys(text: str) -> str:
+    """Undo the YAML quoting of node lines, so every line reads `- role "name"`.
+
+    Every reader of the snapshot matches `role "name"` at the start of a
+    line. A quoted line matched nothing and was dropped, so until 0.14.0 a
+    link, button or heading with a colon in its name ("Sapiens: A Brief
+    History") was missing from the page list and could not be clicked. On
+    books.toscrape.com that was the title link of three books in twenty.
+    """
+    if "'" not in text:
+        return text
+    out = []
+    for line in text.split("\n"):
+        m = _QUOTED_KEY.match(line) if "'" in line else None
+        out.append(m.group(1) + m.group(2).replace("''", "'") + m.group(3) if m else line)
+    return "\n".join(out)
+
+
 def read_aria(target, timeout_ms: int = 20000, label: str = "aria snapshot") -> str:
     """locator('body').aria_snapshot() that is counted and bounded.
 
     target is a Page or a Frame. Raises on failure or timeout.
     """
     _counts()["reads"] += 1
-    return bounded(
+    return plain_keys(bounded(
         lambda: target.locator("body").aria_snapshot(timeout=timeout_ms),
-        label=label)
+        label=label))
 
 
 class PageSnapshot:
