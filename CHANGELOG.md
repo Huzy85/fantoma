@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.3 — 2026-12-06
+
+Security release for Camoufox, the default browser. Upgrade if you rely on `allowed_domains`, `blocked_domains` or the local-address block. Chromium was not affected.
+
+### Security
+- **Camoufox: site rules were not enforced on page traffic in 0.12.0 to 0.13.2.** The Firefox setting `dom.serviceWorkers.enabled=false`, added in 0.12.0 to stop service workers, also switches off Playwright's request interception on Firefox. No route handler ran, so the allow list, the block list, the local-address block, the strict redirect checks and the resource blocker saw only the address Fantoma itself was asked to open. A page's own requests, its redirects and its sub-resources were not checked. The setting is gone and request filtering runs on Camoufox again.
+- **Camoufox: the service worker lock and the WebSocket guard never reached page scripts.** Camoufox runs init scripts in a separate world from the page, so both guards patched objects the page does not use. They are now installed in the page's own world as well (`main_world_eval`). A page script that tries to register a service worker, or to open a WebSocket to a refused host, gets a `SecurityError` on both browsers.
+- New real-browser tests (`tests/test_policy_real_browser.py`) run the hostile code as an inline script in a served page and count the requests that reach the refused host. The older tests used `page.evaluate`, which on Camoufox runs outside the page's world, so they passed while the guards were off.
+- Known limits, both covered by tests that will fail the day they change: Camoufox does not report requests made inside a Web Worker to Playwright, so the site rules cannot stop them there (Chromium does); and `Fantoma.evaluate()` on Camoufox runs outside the page's world, where the service worker lock can be stepped round. `evaluate()` is the caller's own Python code and no MCP tool or server endpoint exposes it. If the site rules are your safety boundary on untrusted pages, use `browser="chromium"`.
+
+### Fixed
+- Fantoma's pauses after a navigation or an action held back every request the page made, because the site rules answer requests only while a browser call is running. A page that redirects in script (a 404 page that sends you on) could be read half way, or fail with "Execution context was destroyed". Pauses now wait through the browser (`BrowserEngine.pause`).
+
 ## 0.13.2 — 2026-12-04
 
 ### Added

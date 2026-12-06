@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fantoma"
-version = "0.13.2"
+version = "0.13.3"
 description = "Accessibility-first browser automation for AI agents. MCP server included. Reads pages with small local LLMs."
 readme = "README.md"
 license = "MIT"

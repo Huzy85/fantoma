@@ -2,7 +2,7 @@
   "mcpServers": {
     "fantoma": {
       "command": "uvx",
-      "args": ["--from", "fantoma[mcp]==0.13.2", "fantoma-mcp"]
+      "args": ["--from", "fantoma[mcp]==0.13.3", "fantoma-mcp"]
     }
   }
 }
