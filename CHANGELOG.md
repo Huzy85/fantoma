@@ -3,10 +3,7 @@
 ## 0.14.0 — unreleased
 
 ### Security
-- **Camoufox: site rules were not enforced on page traffic in 0.12.0 to 0.13.2.** The Firefox setting `dom.serviceWorkers.enabled=false`, added in 0.12.0 to stop service workers, also switches off Playwright's request interception on Firefox. No route handler ran, so the allow list, the block list, the local-address block, the strict redirect checks and the resource blocker saw only the address Fantoma itself was asked to open. A page's own requests, its redirects and its sub-resources were not checked. Chromium was not affected. The setting is gone and request filtering runs on Camoufox again.
-- **Camoufox: the service worker lock and the WebSocket guard never reached page scripts.** Camoufox runs init scripts in a separate world from the page, so both guards patched objects the page does not use. They are now installed in the page's own world as well (`main_world_eval`). A page script that tries to register a service worker, or to open a WebSocket to a refused host, gets a `SecurityError` on both browsers.
-- New real-browser tests (`tests/test_policy_real_browser.py`) run the hostile code as an inline script in a served page and count the requests that reach the refused host. The older tests used `page.evaluate`, which on Camoufox runs outside the page's world, so they passed while the guards were off.
-- Known limits, both covered by tests that will fail the day they change: Camoufox does not report requests made inside a Web Worker to Playwright, so the site rules cannot stop them there (Chromium does); and `Fantoma.evaluate()` on Camoufox runs outside the page's world, where the service worker lock can be stepped round. `evaluate()` is the caller's own Python code and no terminal command, MCP tool or server endpoint exposes it. If the site rules are your safety boundary on untrusted pages, use `browser="chromium"`.
+- The Camoufox site-rule fixes found while building this release shipped early as 0.13.3. See that entry for the detail and the two known limits.
 - Local and private-network addresses are refused by default in step sessions (`--allow-local` or `allow_local` to permit them).
 
 ### Added
@@ -21,17 +18,29 @@
 
 ### Fixed
 - Controls whose name contains ": " were missing from the page list (Playwright quotes those lines in its snapshot and the parser skipped them).
-- Fantoma's pauses after a navigation or an action held back every request the page made, because the site rules answer requests only while a browser call is running. A page that redirects in script (a 404 page that sends you on) could be read half way, or fail with "Execution context was destroyed". Pauses now wait through the browser.
 - `open` and `goto` look again, for up to three seconds, when a page comes back with nothing on it. A page that redirects in script was read as empty about one time in eight on Camoufox.
 - `import fantoma` no longer loads the browser libraries: `import fantoma.cli` takes 0.02 s, was 0.5 s.
 
 ### Measured
-- Unit tests: 1,592 passed, 103 skipped, 2 expected failures (the two known limits above).
+- Unit tests: 1,592 passed, 103 skipped, 2 expected failures (the two known limits listed under 0.13.3).
 - Step commands from the terminal, 8 journeys run three times on each browser: 24 of 24 on Camoufox, 24 of 24 on Chromium. Median reply to an action 245 characters (the full page list it replaces was 1,333), median action 2.0 s, and a command that only asks the session takes 0.06 to 0.07 s.
 - The same through the MCP tools, 11 journeys run three times on each browser: 33 of 33 on Chromium, 32 of 33 on Camoufox. The one miss was the empty-page read fixed above; that journey then passed 14 of 14.
 - Read, action and protected-site checks on Camoufox with the site rules live: 10 of 10.
 - The LLM-driven benchmark (60 tasks) was last run before the Camoufox fix: 60 of 60. It has not been run again since.
 - MCP tool descriptions: 3,097 characters for the four new tools, 12,115 for all nine.
+
+## 0.13.3 — 2026-12-06
+
+Security release for Camoufox, the default browser. Upgrade if you rely on `allowed_domains`, `blocked_domains` or the local-address block. Chromium was not affected.
+
+### Security
+- **Camoufox: site rules were not enforced on page traffic in 0.12.0 to 0.13.2.** The Firefox setting `dom.serviceWorkers.enabled=false`, added in 0.12.0 to stop service workers, also switches off Playwright's request interception on Firefox. No route handler ran, so the allow list, the block list, the local-address block, the strict redirect checks and the resource blocker saw only the address Fantoma itself was asked to open. A page's own requests, its redirects and its sub-resources were not checked. The setting is gone and request filtering runs on Camoufox again.
+- **Camoufox: the service worker lock and the WebSocket guard never reached page scripts.** Camoufox runs init scripts in a separate world from the page, so both guards patched objects the page does not use. They are now installed in the page's own world as well (`main_world_eval`). A page script that tries to register a service worker, or to open a WebSocket to a refused host, gets a `SecurityError` on both browsers.
+- New real-browser tests (`tests/test_policy_real_browser.py`) run the hostile code as an inline script in a served page and count the requests that reach the refused host. The older tests used `page.evaluate`, which on Camoufox runs outside the page's world, so they passed while the guards were off.
+- Known limits, both covered by tests that will fail the day they change: Camoufox does not report requests made inside a Web Worker to Playwright, so the site rules cannot stop them there (Chromium does); and `Fantoma.evaluate()` on Camoufox runs outside the page's world, where the service worker lock can be stepped round. `evaluate()` is the caller's own Python code and no MCP tool or server endpoint exposes it. If the site rules are your safety boundary on untrusted pages, use `browser="chromium"`.
+
+### Fixed
+- Fantoma's pauses after a navigation or an action held back every request the page made, because the site rules answer requests only while a browser call is running. A page that redirects in script (a 404 page that sends you on) could be read half way, or fail with "Execution context was destroyed". Pauses now wait through the browser (`BrowserEngine.pause`).
 
 ## 0.13.2 — 2026-12-04
 

@@ -1,7 +1,7 @@
 """Fantoma — The undetectable AI browser agent."""
 from typing import TYPE_CHECKING
 
-__version__ = "0.13.2"
+__version__ = "0.13.3"
 
 # The browser libraries cost about 0.4 s to import. A terminal command that only
 # talks to an already open session must not pay that, so the public names load
