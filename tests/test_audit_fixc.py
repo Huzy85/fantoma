@@ -263,10 +263,13 @@ class TestMultiHopInRealBrowsers:
         port, hits = hop_server
         hits.clear()
         exe = os.environ.get("FANTOMA_TEST_CHROMIUM") or "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+        pw = browser = None
         try:
             pw = sync_api.sync_playwright().start()
             browser = pw.chromium.launch(**({"executable_path": exe} if os.path.exists(exe) else {}))
         except Exception as e:
+            if pw:
+                pw.stop()  # a Playwright left running blocks every later real-browser test
             pytest.skip(f"no Chromium: {e}")
         try:
             ctx = browser.new_context()
