@@ -16,6 +16,9 @@ Found by running the agent (`Agent.run`) with a local model on the WebArena-Veri
 - On a page with many look-alike controls (25 posts, each with its own "Edit"), the one in the row the task names is now on the list. The list used to be cut before each control was told its row, so that control was dropped with the others.
 - A click on a link to a site the run may not open (`allowed_domains`) used to be reported as "nothing on the page changed". The agent is now told where the link leads and that it is refused.
 - A start that failed part-way (a bad address, a page that would not load) left the browser running, and the next `start()` in the same program was refused ("Sync API inside the asyncio loop"). The browser is now closed before the error is passed on.
+- `select` on a built dropdown that was already open (the agent clicked it, then chose) clicked it shut and found no option. An open dropdown is now left open.
+- A model that ended its action line with the outcome mark it sees in the history (`TYPE [62] "text" -> OK`) had the quotes and the mark typed into the field. The mark is dropped before the line is read.
+- After a good `TYPE` the agent's history no longer says "nothing on the page changed".
 - A plan that opened with a sentence ("Looking at the page, here is the plan:") had that sentence run as its first step.
 - A stuck run no longer falls back to a Google search of the task text when the site is on a local address or the task changes something on the site.
 

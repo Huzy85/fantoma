@@ -354,6 +354,13 @@ def _norm_url(url: str) -> str:
     return u.lower()
 
 
+# An echoed outcome mark at the end of an action line: after a closing quote
+# or bracket, with no further quote behind it (so text that merely contains
+# "->" inside its quotes is left alone).
+_OUTCOME_ECHO = re.compile(r'(?<=["\'\]])\s*->\s*(?:OK|FAILED|nothing happened)\b[^"\']*$',
+                           re.IGNORECASE)
+
+
 def _parse_actions(raw: str) -> list[tuple[str, dict]]:
     """Parse LLM response into (action_type, params) tuples."""
     results = []
@@ -361,6 +368,10 @@ def _parse_actions(raw: str) -> list[tuple[str, dict]]:
         line = line.strip()
         if not line:
             continue
+        # A model that copies the look of "Actions so far" ends its own line
+        # with the outcome mark (TYPE [62] "text" -> OK). The mark was typed
+        # into the field, quotes and all.
+        line = _OUTCOME_ECHO.sub("", line)
 
         if line[:6].upper() == "WEBMCP":
             from fantoma.webmcp import parse_action_line
@@ -1022,8 +1033,10 @@ class Navigator:
                 if _norm_url(post_action_url) != _norm_url(pre_action_url) or (
                         action_type in ("navigate", "go_back")):
                     hist += f" -> {outcome}, now on {_short_url(post_action_url)}"
-                elif outcome == "OK" and change_line in ("No visible changes",
-                                                         "No changes detected"):
+                # Not said of typing: text in a field is not a page change,
+                # and "nothing changed" after a good TYPE invites a retype.
+                elif (outcome == "OK" and action_type != "type_text"
+                        and change_line in ("No visible changes", "No changes detected")):
                     if barred:
                         hist += (f" -> nothing happened: this link leads to {barred}, "
                                  "a site this run may not open. Look for another "

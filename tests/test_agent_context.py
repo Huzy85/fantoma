@@ -970,3 +970,50 @@ def test_a_start_that_fails_closes_the_browser(monkeypatch):
     with pytest.raises(RuntimeError):
         tool.start("__NOT_AN_ADDRESS__")
     assert seen["stopped"] == 1 and tool._engine is None
+
+
+_TOGGLE_DROPDOWN = """
+<span id="box" role="combobox" aria-expanded="false" aria-owns="opts"
+      onclick="var o=this.getAttribute('aria-expanded')!=='true';
+               this.setAttribute('aria-expanded',o);
+               document.getElementById('opts').style.display=o?'block':'none'">Choose one</span>
+<ul id="opts" role="listbox" style="display:none">
+  <li role="option" onmouseup="pick(this)">art</li>
+  <li role="option" onmouseup="pick(this)">books</li>
+</ul>
+<script>function pick(li){var b=document.getElementById('box');b.textContent=li.textContent;
+  b.setAttribute('aria-expanded','false');document.getElementById('opts').style.display='none'}</script>
+"""
+
+
+@pytest.mark.parametrize("opened_first", [False, True])
+def test_a_dropdown_the_model_already_opened_is_not_closed_by_select(opened_first):
+    """CLICK then SELECT on the same built dropdown: the second click shut
+    the list and SELECT found no option (WebArena forum, task 611)."""
+    from types import SimpleNamespace
+    from fantoma.browser_tool import Fantoma
+    page, close = _chromium_page(_TOGGLE_DROPDOWN)
+    try:
+        tool = Fantoma.__new__(Fantoma)
+        tool._engine = SimpleNamespace(get_page=lambda: page, humanizer=None)
+        box = page.query_selector("#box")
+        if opened_first:
+            box.click()
+            assert box.get_attribute("aria-expanded") == "true"
+        assert tool._select_custom_dropdown(page, box, "books")
+        assert page.inner_text("#box") == "books"
+    finally:
+        close()
+
+
+def test_an_echoed_outcome_mark_is_not_typed_into_the_field():
+    from fantoma.navigator import _parse_actions
+    assert _parse_actions('TYPE [62] "It grows well." -> OK') == [
+        ("type_text", {"element_id": 62, "text": "It grows well."})]
+    assert _parse_actions('TYPE [5] "hello" -> OK, but nothing on the page changed') == [
+        ("type_text", {"element_id": 5, "text": "hello"})]
+    assert _parse_actions('SELECT [63] "books" -> FAILED') == [
+        ("select", {"element_id": 63, "value": "books"})]
+    # An arrow inside the quotes is the user's text.
+    assert _parse_actions('TYPE [5] "a -> OK b"') == [
+        ("type_text", {"element_id": 5, "text": "a -> OK b"})]

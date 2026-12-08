@@ -544,11 +544,15 @@ class Fantoma:
                         || el.hasAttribute('aria-haspopup') || el.hasAttribute('aria-expanded'),
                     popup: (el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || '')
                         .split(/\\s+/)[0],
+                    open: el.getAttribute('aria-expanded') === 'true',
                 };
             }""")
             if not info or not info.get("dropdown"):
                 return False
-            if (element.evaluate("el => (el.getAttribute('role') || '').toLowerCase()") != "listbox"):
+            # Already open (the model clicked it first, then said SELECT): a
+            # second click would close it and leave no options to choose from.
+            if (not info.get("open")
+                    and element.evaluate("el => (el.getAttribute('role') || '').toLowerCase()") != "listbox"):
                 click_element(self._engine, element)
                 wait_for_dom_stable(page)
 
