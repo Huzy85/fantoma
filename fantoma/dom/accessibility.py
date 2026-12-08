@@ -236,6 +236,70 @@ _VIEW_RESERVE = 3
 _FRESH_MAX = 12
 
 
+_CLOSED_MENU_JS = """() => {
+  const seen = new Set(), out = [];
+  const shown = el => el.checkVisibility
+      ? el.checkVisibility({opacityProperty: true, visibilityProperty: true})
+      : el.getClientRects().length > 0;
+  const label = el => (el.textContent || '').replace(/\\s+/g, ' ').trim();
+  const links = document.querySelectorAll(
+      'nav a[href], [role=navigation] a[href], [role=menubar] a[href], [role=menu] a[href]');
+  for (const a of links) {
+    if (out.length >= 3000) break;
+    if (shown(a)) continue;
+    const name = label(a);
+    if (!name || name.length > 80) continue;
+    const href = a.href;
+    if (!/^https?:/.test(href) || a.host !== location.host || seen.has(href)) continue;
+    seen.add(href);
+    const path = [];
+    for (let li = a.closest('li'); li; li = li.parentElement && li.parentElement.closest('li')) {
+      const head = li.querySelector(':scope > a, :scope > button, :scope > span');
+      const t = head ? label(head) : '';
+      if (t) path.unshift(t.slice(0, 60));
+    }
+    out.push({name, href, path: path.join(' > ') || name});
+  }
+  return out;
+}"""
+_CLOSED_MENU_MOST = 5
+
+
+def _phrase(text: str) -> str:
+    """Words only, lower case, plural and possessive endings dropped, so that
+    "Children's Dental Care" and "children dental care" compare equal."""
+    text = re.sub(r"['\u2019]s\b", "", text.lower().replace("&", " and "))
+    words = re.sub(r"[^a-z0-9]+", " ", text).split()
+    return " ".join(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
+                    for w in words)
+
+
+def closed_menu_links(page, task: str, most: int = _CLOSED_MENU_MOST) -> list[tuple[str, str]]:
+    """Links inside closed menus whose name the task spells out.
+
+    A shop's category menu holds hundreds of links that exist in the page
+    and are not shown until the mouse rests on their parent, so they are in
+    no list the model sees. Asked for "the children dental care category",
+    it guessed addresses for forty steps. The link is on the page: when the
+    task names it word for word, say where it leads. Returns (path, address)
+    pairs, longest name first.
+    """
+    wanted = f" {_phrase(task)} "
+    if len(wanted) < 6:
+        return []
+    try:
+        found = page.evaluate(_CLOSED_MENU_JS) or []
+    except Exception:
+        return []
+    hits = []
+    for item in found:
+        name = _phrase(item.get("name", ""))
+        if (" " in name or len(name) >= 5) and f" {name} " in wanted:
+            hits.append((len(name), item.get("path") or item["name"], item["href"]))
+    hits.sort(key=lambda h: -h[0])
+    return [(path, href) for _, path, href in hits[:most]]
+
+
 def is_view_control(el: dict) -> bool:
     """True for a control that sorts or filters a list."""
     if el.get("role") not in _VIEW_ROLES:
@@ -922,26 +986,39 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
         # A little headroom so the filter below can drop a few and still
         # leave a full list.
         _pool = _max_el + 5 if element_filter else _max_el
-        if mode != "form" and (task or len(interactive) > _max_el):
-            shown = prune_elements(interactive, task, _pool, page_url=url)
-        else:
-            shown = interactive[:_pool]
-        if element_filter:
-            shown = element_filter(shown)
-            if len(shown) > _max_el:
-                # Cut by rank again, not from the tail: the tail is where the
-                # controls kept on purpose sit (paging, fields, sorting), and
-                # a plain slice dropped exactly those.
-                shown = prune_elements(shown, task, _max_el, page_url=url)
-        shown = shown[:_max_el]
+
+        def _cut():
+            if mode != "form" and (task or len(interactive) > _max_el):
+                picked = prune_elements(interactive, task, _pool, page_url=url)
+            else:
+                picked = interactive[:_pool]
+            if element_filter:
+                picked = element_filter(picked)
+                if len(picked) > _max_el:
+                    # Cut by rank again, not from the tail: the tail is where
+                    # the controls kept on purpose sit (paging, fields,
+                    # sorting), and a plain slice dropped exactly those.
+                    picked = prune_elements(picked, task, _max_el, page_url=url)
+            return picked[:_max_el]
+
+        shown = _cut()
         # After the ordinals, so a label is given to the right look-alike.
         # It replaces the guess from the link above where the row has one. After
         # pruning, and only for look-alikes with a member on the list: each
         # group is one call into the page, and on a page of 1,400 controls
         # twelve of them cost 1.5 s for labels nobody was shown.
         if row_labels:
+            before = [el.get("_context") for el in interactive]
             annotate_rows(page, interactive, snapshot,
                           only={(el.get("role", ""), el.get("name", "")) for el in shown})
+            # The cut above ranked the look-alikes without knowing their
+            # rows: a profile page with 25 posts has 25 "Edit" links, and the
+            # one for the post the task names was dropped with the rest
+            # (2026-12-08). Now that each says which row it is in, cut again
+            # so the named row's controls are on the list.
+            if (task and mode != "form" and len(interactive) > len(shown)
+                    and before != [el.get("_context") for el in interactive]):
+                shown = _cut()
         if dom_order and mode != "form":
             where = {id(el): n for n, el in enumerate(interactive)}
             shown.sort(key=lambda el: where.get(id(el), 0))

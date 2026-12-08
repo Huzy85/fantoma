@@ -7,9 +7,10 @@ import re
 import time
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from fantoma.dom.markdown import page_to_markdown, aria_text_fallback
+from fantoma.dom.accessibility import closed_menu_links
 from fantoma.prompt_parts import today_line
 from fantoma.safety import UNTRUSTED_NOTE, wrap_untrusted
 from fantoma.secrets_scope import SecretStore, refusal_message
@@ -99,7 +100,7 @@ _STUCK_NUDGE = {
 }
 _VERB_NAMES = {"click": "CLICK", "type_text": "TYPE", "select": "SELECT",
                "scroll": "SCROLL", "navigate": "NAVIGATE", "go_back": "BACK",
-               "press_key": "PRESS"}
+               "press_key": "PRESS", "hover": "HOVER"}
 _QUESTION_START = re.compile(r"^(?:what|what's|how|when|who|which|where|tell|give|show|list|find out|report)\b", re.I)
 
 
@@ -203,6 +204,29 @@ def _page_digest(content: str, limit: int, part: int = 0) -> str:
     return head + parts[part] + tail
 
 
+def _barred_target(fantoma, action_type: str, params: dict) -> str:
+    """Host of the link a click is aimed at, when the site rules refuse it.
+
+    A forum post's title often links to the article it is about. With the
+    run held to the forum's own site that click does nothing, and the model
+    was told only "nothing on the page changed" and clicked it five times.
+    """
+    if action_type != "click" or "element_id" not in params:
+        return ""
+    try:
+        el = fantoma._dom._element(params["element_id"]) or {}
+        url = el.get("_url") or ""
+        policy = getattr(fantoma._engine, "domain_policy", None)
+        if not url or policy is None or not policy.active:
+            return ""
+        full = urljoin(fantoma._engine.get_page().url, url)
+        if policy.permits(full):
+            return ""
+        return urlparse(full).hostname or ""
+    except Exception:
+        return ""
+
+
 def _short_url(url: str) -> str:
     """Path and query of a URL, for the action record."""
     try:
@@ -240,6 +264,7 @@ Pick 1-5 actions (one per line):
 CLICK [number]
 TYPE [number] "text"
 SELECT [number] "option"
+HOVER [number]
 SCROLL down|up
 NAVIGATE https://...
 BACK
@@ -253,6 +278,8 @@ Rules:
   screen. Content shows the page text one part at a time: when it ends with
   "the page has more text", SCROLL down shows the next part. NOTE what you
   need from a part before you scroll on.
+- A menu whose entries show only while the mouse rests on its heading is
+  opened with HOVER on that heading; the entries are listed on the next step.
 - When a list continues on other pages (Next, Page 2, a results-per-page
   choice), use those controls to see the rest before you answer.
 - You see one page at a time. When the task needs facts from more than one
@@ -266,6 +293,10 @@ Rules:
   names that item. Do NOT pick the first matching control -- that is a
   different item. This hint is inferred from page order and can be wrong,
   so prefer a control whose own name already identifies the item.
+- Do what the task asks and nothing in its place. When the site does not
+  offer that action (the item can no longer be changed, there is no such
+  option), do not carry out a similar one instead: NOTE that it is not
+  possible and why, then say DONE.
 - To fill a form: TYPE each field, then CLICK submit, all in one response.
 - After typing in a search field, add PRESS Enter.
 - BACK returns to the previous page (use when current page is a dead end).
@@ -287,9 +318,19 @@ Before saying DONE, verify:
 - If no evidence supports the goal, do NOT say DONE. Take more actions instead.\
 """
 
-def navigator_task_block(instruction: str, done_when: str) -> str:
-    """Per-task part of the step prompt: subtask, done condition and the date."""
-    return f"Subtask: {instruction}\nDone when: {done_when}\n{today_line()}"
+def navigator_task_block(instruction: str, done_when: str, whole_task: str = "") -> str:
+    """Per-task part of the step prompt: subtask, done condition and the date.
+
+    A planned step is one slice of the task, written by a model that may
+    have shortened it. The whole task goes above it so the names and any
+    quoted wording are there to copy.
+    """
+    whole = (whole_task or "").strip()
+    head = ""
+    if whole and whole != (instruction or "").strip():
+        head = (f"Whole task (do only the subtask below; take exact names and "
+                f"quoted wording from here): {whole}\n")
+    return f"{head}Subtask: {instruction}\nDone when: {done_when}\n{today_line()}"
 
 
 EXTRACT_ON_DONE = """\
@@ -362,6 +403,13 @@ def _parse_actions(raw: str) -> list[tuple[str, dict]]:
                 break
             continue
 
+        m = re.match(r'HOVER\s*\[?(\d+)\]?', line, re.IGNORECASE)
+        if m:
+            results.append(("hover", {"element_id": int(m.group(1))}))
+            if len(results) >= 5:
+                break
+            continue
+
         m = re.match(r'NOTE\s*:?\s*(.+?)\s*$', line, re.IGNORECASE)
         if m:
             text = m.group(1).strip()
@@ -427,7 +475,7 @@ class Navigator:
                 max_steps: int = 15, start_domain: str = "",
                 sensitive_data: dict = None, deadline: float = None,
                 target: str = "", spec=None, history: list = None,
-                notes: list = None) -> NavigatorResult:
+                notes: list = None, whole_task: str = "") -> NavigatorResult:
         """Run one subtask.
 
         history and notes are lists the caller owns and passes to every
@@ -438,6 +486,7 @@ class Navigator:
         self._meter = StepMeter()
         self._notes = notes if isinstance(notes, list) else []
         self._history = history if isinstance(history, list) else []
+        self._whole_task = whole_task or ""
         try:
             return self._execute(subtask, fantoma, llm, tracker, max_steps,
                                  start_domain, sensitive_data, deadline,
@@ -577,12 +626,19 @@ class Navigator:
                         full_content, text_cap, text_part[part_key]), current_url)
             except Exception:
                 last_content = ""
+            if dom_mode != "content":
+                closed = closed_menu_links(page, subtask.instruction)
+                if closed:
+                    aria += ("\n\nIn a closed menu on this page (NAVIGATE to the "
+                             "address to open it):\n" + "\n".join(
+                                 f"- {path}: {href}" for path, href in closed))
             if digest:
                 aria = f"{aria}\n\nContent:\n{digest}"
 
             # Build prompt
             system = NAVIGATOR_SYSTEM
-            task_block = navigator_task_block(subtask.instruction, subtask.done_when)
+            task_block = navigator_task_block(subtask.instruction, subtask.done_when,
+                                              getattr(self, "_whole_task", ""))
             prefix = f"{nudge}\n\n" if nudge else ""
             nudge = ""  # shown once; the model gets a fresh look at the page
             # Only the placeholders usable on this site are named; secrets
@@ -814,6 +870,10 @@ class Navigator:
                         replay_sig = fantoma._dom.signature(params["element_id"])
                     except Exception:
                         replay_sig = None
+                # Where a clicked link leads, when the session's site rules
+                # will refuse it. Read before the click, while the number is
+                # sure to mean this element.
+                barred = _barred_target(fantoma, action_type, params)
                 replay_value = (
                     params.get("text") or params.get("value")
                     or params.get("direction") or params.get("key")
@@ -964,7 +1024,12 @@ class Navigator:
                     hist += f" -> {outcome}, now on {_short_url(post_action_url)}"
                 elif outcome == "OK" and change_line in ("No visible changes",
                                                          "No changes detected"):
-                    hist += " -> OK, but nothing on the page changed"
+                    if barred:
+                        hist += (f" -> nothing happened: this link leads to {barred}, "
+                                 "a site this run may not open. Look for another "
+                                 "control in the same row")
+                    else:
+                        hist += " -> OK, but nothing on the page changed"
                 elif outcome != "OK" and act_notes:
                     hist += f" -> {outcome}: " + store.mask(" ".join(act_notes), post_action_url)[:160]
                 else:

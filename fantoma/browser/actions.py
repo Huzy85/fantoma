@@ -87,13 +87,20 @@ def click_element(engine, element_or_selector):
         focused = element.evaluate("el => document.activeElement === el")
     except Exception:
         focused = False
+    # A built widget (a <li role="option">, a <div role="button">) often
+    # listens for the press or the release, not the click: Select2 picks an
+    # option on mouseup, other menus open on mousedown. A bare el.click()
+    # sends neither, so the click was reported done and nothing happened
+    # (2026-12-08, a forum's "choose a forum" dropdown). Those get the whole
+    # sequence a real click is made of.
+    tap = "el => el.click()" if (native or entry_field) else _PRESS_JS
     try:
         if not focused or entry_field:
-            element.evaluate("el => el.click()")
+            element.evaluate(tap)
         elif native:
             page.keyboard.press(key)
         elif not _key_did_something(page, element, key):
-            element.evaluate("el => el.click()")
+            element.evaluate(tap)
     except Exception:
         # Keyboard failed — fall back to JS click (no mouse events)
         try:
@@ -104,6 +111,74 @@ def click_element(engine, element_or_selector):
     if engine.humanizer:
         engine.humanizer.action_pause()
 
+    return True
+
+
+_PRESS_JS = """el => {
+  const r = el.getBoundingClientRect();
+  const at = {bubbles: true, cancelable: true, composed: true, button: 0,
+              clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
+  const ptr = {pointerId: 1, pointerType: 'mouse', isPrimary: true};
+  const P = window.PointerEvent || MouseEvent;
+  el.dispatchEvent(new P('pointerdown', {...at, ...ptr, buttons: 1}));
+  el.dispatchEvent(new MouseEvent('mousedown', {...at, buttons: 1}));
+  el.dispatchEvent(new P('pointerup', {...at, ...ptr, buttons: 0}));
+  el.dispatchEvent(new MouseEvent('mouseup', {...at, buttons: 0}));
+  if (el.isConnected) el.click();
+}"""
+
+
+_HOVER_JS = """el => {
+  const r = el.getBoundingClientRect();
+  const at = {composed: true, cancelable: true,
+              clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
+  const ptr = {pointerId: 1, pointerType: 'mouse', isPrimary: true};
+  const P = window.PointerEvent || MouseEvent;
+  el.dispatchEvent(new P('pointerover', {...at, ...ptr, bubbles: true}));
+  el.dispatchEvent(new MouseEvent('mouseover', {...at, bubbles: true}));
+  // "enter" does not bubble: a real mouse fires it on every box it comes
+  // into, outermost first, and a menu often listens on the item's parent.
+  const chain = [];
+  for (let n = el; n && n.nodeType === 1; n = n.parentElement) chain.unshift(n);
+  for (const n of chain) {
+    n.dispatchEvent(new P('pointerenter', {...at, ...ptr, bubbles: false}));
+    n.dispatchEvent(new MouseEvent('mouseenter', {...at, bubbles: false}));
+  }
+  el.dispatchEvent(new P('pointermove', {...at, ...ptr, bubbles: true}));
+  el.dispatchEvent(new MouseEvent('mousemove', {...at, bubbles: true}));
+}"""
+
+
+def hover_element(engine, element) -> bool:
+    """Rest the pointer on an element, to open what only shows on hover.
+
+    The hover events are sent to the page first, in keeping with the no-mouse
+    rule: a menu driven by script opens on those. A menu shown by a CSS
+    `:hover` rule answers only the real pointer, and gives no sign either
+    way, so when the events changed nothing the real pointer is moved there.
+    """
+    page = engine.get_page()
+    if engine.humanizer:
+        engine.humanizer.wait_turn()
+    try:
+        element.scroll_into_view_if_needed(timeout=2000)
+    except Exception:
+        pass
+    reacted = False
+    try:
+        page.evaluate(_WATCH_JS)
+        element.evaluate(_HOVER_JS)
+        page.wait_for_timeout(400)
+        reacted = bool(page.evaluate(_WATCH_RESULT_JS))
+    except Exception:
+        reacted = False
+    if not reacted:
+        try:
+            element.hover(timeout=3000)
+        except Exception:
+            return False
+    if engine.humanizer:
+        engine.humanizer.action_pause()
     return True
 
 

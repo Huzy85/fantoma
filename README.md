@@ -133,6 +133,7 @@ Real output, with the middle of the first list cut for length.
 | `fantoma snapshot` | Print the list again. `--all` every control, `--max N`, `--for "words"` best matches first, `--out FILE` |
 | `fantoma click N` | Click control N |
 | `fantoma type N "text"` | Type into control N. `--enter` presses Enter after, `--secret NAME` types a stored secret |
+| `fantoma hover N` | Rest the mouse on a control (opens a hover menu) |
 | `fantoma select N "option"` | Choose an option in a dropdown |
 | `fantoma press KEY` | Press a key (Enter, Escape, Tab, a letter) |
 | `fantoma scroll down` | Scroll (`down`, `up`, `left`, `right`) |
@@ -189,7 +190,7 @@ Nine tools. The first four let the calling model drive the browser itself, one s
 | Tool | What it does | LLM? |
 |---|---|---|
 | `fantoma_open` | Open a page and return a short numbered list of its controls. `allow_local` permits local and home-network addresses | No |
-| `fantoma_act` | Do one thing (click, type, select, press, scroll, goto, back, tab, tabs) and return only what changed. `secret` types a stored password the model never sees | No |
+| `fantoma_act` | Do one thing (click, hover, type, select, press, scroll, goto, back, tab, tabs) and return only what changed. `secret` types a stored password the model never sees | No |
 | `fantoma_snapshot` | The numbered list again; `find` puts the best matches first | No |
 | `fantoma_close` | End the browser session and forget its logins | No |
 | `fantoma_read` | Open a URL and return clean Markdown plus every link. Says when the page is a bot check, error page or login wall instead of real content | No |
@@ -964,7 +965,7 @@ fantoma test fingerprint    # Validate anti-detection (7 checks)
 fantoma run "task"          # Run a task
 fantoma read URL            # Page as clean Markdown, no LLM (--full, --json, --selector, --no-links)
 fantoma open URL            # Step commands: drive the browser yourself, see "Drive It From Your Agent"
-fantoma snapshot | click N | type N "text" | select N "option" | press KEY | scroll down
+fantoma snapshot | click N | hover N | type N "text" | select N "option" | press KEY | scroll down
 fantoma goto URL | back | tabs | tab N | read | screenshot FILE | sessions | close
 fantoma skill              # Print the bundled Agent Skills file (--install claude|codex|gemini|all|DIR)
 fantoma logs               # View recent activity and errors

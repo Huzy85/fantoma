@@ -224,10 +224,14 @@ def _parse_subtasks(raw: str) -> list[Subtask]:
     if not raw:
         return []
     subtasks = []
-    for line in raw.strip().split("\n"):
-        line = line.strip()
-        if not line:
-            continue
+    lines = [ln.strip() for ln in raw.strip().split("\n") if ln.strip()]
+    # A reply that has steps in the asked-for shape is read from those lines
+    # alone. Models often open with a sentence ("Looking at the page, here is
+    # the plan:"), and that sentence used to become step 1: the navigator was
+    # handed it as its subtask and made the rest up.
+    shaped = [ln for ln in lines
+              if re.match(r"^\d+[\.\)]\s*\S", ln) or "instruction:" in ln.lower()]
+    for line in shaped or lines:
         # Strip leading number: "1. " or "1) "
         line = re.sub(r"^\d+[\.\)]\s*", "", line)
 

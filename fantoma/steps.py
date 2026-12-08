@@ -194,7 +194,7 @@ class StepSession:
         return reply
 
     def _action_reply(self, result: dict, done: str, failed: str, full: bool = False) -> dict:
-        """Reply to click, type, select, press and scroll: what changed."""
+        """Reply to click, hover, type, select, press and scroll: what changed."""
         state = result.get("state") or {}
         url = state.get("url", "")
         notes = [n for n in result.get("notes") or [] if isinstance(n, str)]
@@ -380,6 +380,11 @@ class StepSession:
         return self._action_reply(self._f.click(n), f"Clicked [{n}].",
                                   f"could not click [{n}]", bool(args.get("full")))
 
+    def _hover(self, args: dict) -> dict:
+        n = _number(args.get("element"), "element")
+        return self._action_reply(self._f.hover(n), f"Hovering over [{n}].",
+                                  f"could not hover over [{n}]", bool(args.get("full")))
+
     def _type(self, args: dict) -> dict:
         n = _number(args.get("element"), "element")
         text = args.get("text")
@@ -524,7 +529,7 @@ class StepSession:
 
     _COMMANDS = {
         "open": _open, "goto": _goto, "back": _back, "snapshot": _snapshot,
-        "click": _click, "type": _type, "select": _select, "press": _press,
+        "click": _click, "hover": _hover, "type": _type, "select": _select, "press": _press,
         "scroll": _scroll, "tabs": _tabs, "tab": _tab, "read": _read,
         "screenshot": _screenshot,
     }

@@ -27,7 +27,7 @@ import sys
 from fantoma import stepd
 from fantoma.stepd import BLOCKED, FAILED, NO_SESSION, OK, USAGE
 
-COMMANDS = ("open", "snapshot", "click", "type", "select", "press", "scroll", "goto",
+COMMANDS = ("open", "snapshot", "click", "hover", "type", "select", "press", "scroll", "goto",
             "back", "tabs", "tab", "screenshot", "close", "sessions")
 
 # Flags of the older one-shot `fantoma read URL` that take a value.
@@ -206,6 +206,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("element", metavar="N")
     p.add_argument("--full", action="store_true", help="reply with the whole page list")
 
+    p = add("hover", "Rest the mouse on control N (opens a hover menu).")
+    p.add_argument("element", metavar="N")
+    p.add_argument("--full", action="store_true", help="reply with the whole page list")
+
     p = add("type", "Type into control N.")
     p.add_argument("element", metavar="N")
     p.add_argument("text", nargs="?", default=None)
@@ -294,7 +298,7 @@ def _request(args, name: str) -> dict:
     deadline = args.timeout or stepd.DEFAULT_DEADLINE
     if cmd == "snapshot":
         sent = {"all": args.all, "max": args.max, "hint": args.hint}
-    elif cmd == "click":
+    elif cmd in ("click", "hover"):
         sent = {"element": args.element, "full": args.full}
     elif cmd == "type":
         sent = {"element": args.element, "enter": args.enter, "full": args.full}

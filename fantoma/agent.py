@@ -3,6 +3,7 @@
 Provides run() — describe a task in English, the agent does it.
 Delegates all browser operations to the Fantoma tool class.
 """
+import ipaddress
 import logging
 import os
 import re
@@ -25,6 +26,7 @@ from fantoma.prompt_parts import note_task
 from fantoma.fast_path import run_fast_path, split_clauses, _QUESTION
 from fantoma.secrets_scope import SecretStore, refusal_message
 from fantoma.validator import validate_answer
+from fantoma.netutil import is_private_address, is_private_name
 
 log = logging.getLogger("fantoma")
 
@@ -60,6 +62,26 @@ def _instruction_similar(a: str, b: str) -> bool:
     if not aw or not bw:
         return False
     return len(aw & bw) / max(len(aw), len(bw)) > 0.6
+
+
+def _search_cannot_help(start_url, spec, task: str) -> bool:
+    """True when searching the web for the task would be useless or unwanted."""
+    if start_url:
+        host = ""
+        try:
+            host = urlparse(start_url).hostname or ""
+        except ValueError:
+            pass
+        if is_private_name(host):
+            return True
+        try:
+            if is_private_address(ipaddress.ip_address(host)):
+                return True
+        except ValueError:
+            pass
+        if (spec is not None and spec.is_state_changing) or _requires_state_change(task):
+            return True
+    return False
 
 
 def _google_fallback_subtasks(task: str) -> list[Subtask]:
@@ -618,7 +640,14 @@ class Agent:
                 ))
 
             recent_failed_instructions: deque[str] = deque(maxlen=4)
-            google_fallback_used = False
+            # A web search of the task text is a last resort for finding a
+            # public page. It cannot change anything on the site the caller
+            # named, it knows nothing of a site on a local address, and it
+            # sends the task's own words to a search engine. In those cases
+            # the planner replans on the site (2026-12-08: a "subscribe on
+            # this forum" task was sent to Google four times).
+            google_fallback_used = _search_cannot_help(
+                start_url, getattr(self, "_spec", None), task)
 
             i = 0
             while i < len(subtasks) and remaining_budget > 0:
@@ -641,6 +670,7 @@ class Agent:
                     spec=self._spec,
                     history=run_history,
                     notes=run_notes,
+                    whole_task=task,
                 )
 
                 all_steps.extend(result.steps_detail)

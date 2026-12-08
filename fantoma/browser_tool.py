@@ -9,7 +9,8 @@ import time
 from typing import Any
 
 from fantoma.browser.actions import (
-    click_element, type_into, scroll_page, native_option_target, select_dropdown_option,
+    click_element, hover_element, type_into, scroll_page, native_option_target,
+    select_dropdown_option,
 )
 from fantoma.browser.engine import BrowserEngine
 from fantoma.browser.consent import dismiss_consent
@@ -184,12 +185,19 @@ class Fantoma:
             # every click carried a 1-3 s pause even with humanize=False.
             humanize=self.config.browser.humanize,
         )
-        self._engine.start()
-        if url:
-            self._engine.navigate(url)
-            wait_for_dom_stable(self._engine.get_page())
-            dismiss_consent(self._engine.get_page())
-        state = self.get_state(task=self._task)
+        # A start that fails part-way (a bad address, a page that will not
+        # load) used to leave the browser running: the process leaked, and
+        # the next start in the same program was refused.
+        try:
+            self._engine.start()
+            if url:
+                self._engine.navigate(url)
+                wait_for_dom_stable(self._engine.get_page())
+                dismiss_consent(self._engine.get_page())
+            state = self.get_state(task=self._task)
+        except Exception:
+            self.stop()
+            raise
         # Baseline for the first action's `changed` comparison.
         self._last_tree = state.get("aria_tree", "")
         self._last_words = self._words
@@ -458,6 +466,23 @@ class Fantoma:
             wait_for_dom_stable(page)
         except Exception as e:
             log.warning("Click [%d] failed: %s", element_id, e)
+            return self._action_result(False, pre_url)
+        return self._action_result(True, pre_url)
+
+    def hover(self, element_id: int) -> dict:
+        """Rest the pointer on an element: opens a menu that shows on hover."""
+        page = self._engine.get_page()
+        pre_url = page.url
+        element = self._dom.get_element_by_index(page, element_id)
+        if not element:
+            return self._element_missing(element_id, pre_url)
+        try:
+            inject_observer(page)
+            if not hover_element(self._engine, element):
+                return self._action_result(False, pre_url)
+            wait_for_dom_stable(page)
+        except Exception as e:
+            log.warning("Hover [%d] failed: %s", element_id, e)
             return self._action_result(False, pre_url)
         return self._action_result(True, pre_url)
 

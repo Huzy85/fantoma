@@ -591,21 +591,21 @@ def fantoma_snapshot(
     title="Act on the page",
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True),
     description=(
-        "Do one thing on the open page and get back only what changed: + new, "
-        "~ changed, - gone. click, type and select need 'element'. tab switches "
+        "Do one thing on the open page; returns only what changed: + new, "
+        "~ changed, - gone. click, hover, type and select need 'element'. tab switches "
         "to tab 'element'; tabs lists them."
     ),
 )
 def fantoma_act(
-    action: Annotated[Literal["click", "type", "select", "press", "scroll", "back", "goto", "tab", "tabs"],
+    action: Annotated[Literal["click", "hover", "type", "select", "press", "scroll", "back", "goto", "tab", "tabs"],
                       Field(description="What to do")],
     element: Annotated[int | None, Field(description="Number from the list (or of the tab)")] = None,
-    text: Annotated[str, Field(description="What to type, the option, the key (Enter, Escape, Tab), the direction (down, up) or the goto address")] = "",
-    secret: Annotated[str, Field(description="For type: name of a stored secret to type; its value is never shown")] = "",
+    text: Annotated[str, Field(description="What to type, the option, the key (Enter, Escape, Tab), the direction (down, up) or the address")] = "",
+    secret: Annotated[str, Field(description="For type: name of a stored secret; its value is never shown")] = "",
     enter: Annotated[bool, Field(description="For type: then press Enter")] = False,
 ) -> CallToolResult:
     args: dict = {}
-    if action in ("click", "type", "select"):
+    if action in ("click", "hover", "type", "select"):
         args["element"] = element
     if action == "type":
         args.update(text=text, enter=enter)

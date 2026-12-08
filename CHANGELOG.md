@@ -12,7 +12,20 @@ Found by running the agent (`Agent.run`) with a local model on the WebArena-Veri
 - Row labels no longer pick up the text of a `<style>` block, and rows are found on pages with up to 400 look-alike controls (was 80).
 - On a page with more controls than the list holds, the controls kept whatever their rank (paging, fields to type in) were put at the end of the list and a later cut could drop them again. They are now chosen by rank over the whole page and survive every cut.
 
+- **Dropdowns and menus built from plain boxes now answer a click.** Many of them act on the press or the release of the mouse button, not on the click (Select2 picks an option on mouse-up). Fantoma sent the click alone, reported success, and nothing was chosen. Controls that are not real buttons, links or fields now get the full press, release and click.
+- On a page with many look-alike controls (25 posts, each with its own "Edit"), the one in the row the task names is now on the list. The list used to be cut before each control was told its row, so that control was dropped with the others.
+- A click on a link to a site the run may not open (`allowed_domains`) used to be reported as "nothing on the page changed". The agent is now told where the link leads and that it is refused.
+- A start that failed part-way (a bad address, a page that would not load) left the browser running, and the next `start()` in the same program was refused ("Sync API inside the asyncio loop"). The browser is now closed before the error is passed on.
+- A plan that opened with a sentence ("Looking at the page, here is the plan:") had that sentence run as its first step.
+- A stuck run no longer falls back to a Google search of the task text when the site is on a local address or the task changes something on the site.
+
+### Added
+- **`hover`.** `Fantoma.hover(n)`, `fantoma hover N`, `fantoma_act` with `action="hover"`, and `HOVER [n]` for the agent open a menu that shows only while the mouse rests on its heading. The page gets the hover events first; when nothing answers them (a menu shown by a CSS `:hover` rule) the real pointer is moved there.
+- When the task spells out the name of a link that sits inside a closed menu (a shop's category menu), the agent is shown that link's path and address.
+
 ### Changed
+- A planned step is shown the whole task above its own instruction, so names and quoted wording are there to copy.
+- The agent is told not to carry out a similar action when the one asked for is not offered, and to say so.
 - **The agent keeps notes.** A `NOTE` action stores a finding; notes and the list of actions taken are shown at every later step and passed to the planner phase and the final answer. A run no longer forgets what it read two pages ago.
 - **Long pages are read in parts.** The page text used to stop after the first 3,000 characters whatever the model did. It now comes in parts, says which part is shown, and `SCROLL` moves to the next or previous one.
 - The agent is shown up to 60 controls in page order and 3,000 characters of page text per step (`agent_max_elements`, `agent_page_text`), and one set of look-alike controls can take at most half of it while other controls are waiting.

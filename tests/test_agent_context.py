@@ -746,3 +746,227 @@ def test_a_menu_opened_by_a_click_is_listed_on_the_next_step():
             assert dom._seen_before[2] >= {("link", "New")}
         finally:
             browser.close()
+
+
+# ── Built widgets that listen for the press, not the click ───
+
+def test_a_widget_that_answers_the_press_or_the_release_is_clicked():
+    """Select2 picks an option on mouseup and many menus open on mousedown.
+    A bare el.click() sends neither, so the click was reported done and
+    nothing happened."""
+    from types import SimpleNamespace
+    from playwright.sync_api import sync_playwright
+    from fantoma.browser.actions import click_element
+    exe = os.environ.get("FANTOMA_TEST_CHROMIUM") or "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+    html = ('<script>var log=[];</script>'
+            '<ul><li id="up" role="option" onmouseup="log.push(\'up\')">deeplearning</li></ul>'
+            '<div id="down" role="button" onmousedown="log.push(\'down\')">Open menu</div>'
+            '<div id="plain" role="button" onclick="log.push(\'click\')">Plain</div>'
+            '<button id="b" onmousedown="log.push(\'bdown\')" onclick="log.push(\'bclick\')">Go</button>')
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(**({"executable_path": exe} if os.path.exists(exe) else {}))
+        except Exception as e:
+            pytest.skip(f"no Chromium to launch: {e}")
+        try:
+            page = browser.new_page()
+            page.set_content(html)
+            engine = SimpleNamespace(get_page=lambda: page, humanizer=None)
+            for sel in ("#up", "#down", "#plain", "#b"):
+                assert click_element(engine, page.query_selector(sel))
+            # One of each for the built widgets; the real button is pressed
+            # with the keyboard as before, so it is clicked once and no more.
+            assert page.evaluate("log") == ["up", "down", "click", "bclick"]
+        finally:
+            browser.close()
+
+
+# ── No web search of the task when it cannot help ────────────
+
+def test_a_web_search_is_not_the_fallback_for_a_local_site_or_a_change():
+    from fantoma.agent import _search_cannot_help
+    from fantoma.task_spec import TaskSpec
+    assert _search_cannot_help("http://localhost:9999", None, "What is the top post")
+    assert _search_cannot_help("http://192.168.0.20/shop", None, "What is the price of the lamp")
+    assert _search_cannot_help("https://shop.example.com", TaskSpec(raw="x", action="click"),
+                               "Add the lamp to my cart")
+    assert _search_cannot_help("https://forum.example.com", None, "Subscribe to the books forum")
+    # Still the last resort for finding something on the public web.
+    assert not _search_cannot_help("https://arxiv.org", None, "Find the newest paper on browser agents")
+    assert not _search_cannot_help(None, None, "Find the newest paper on browser agents")
+
+
+# ── Hover, and links inside closed menus ─────────────────────
+
+def test_hover_is_an_action_the_model_can_ask_for():
+    from fantoma.navigator import NAVIGATOR_SYSTEM, _parse_actions
+    assert _parse_actions("HOVER [7]") == [("hover", {"element_id": 7})]
+    assert "HOVER [number]" in NAVIGATOR_SYSTEM
+
+
+def _chromium_page(html):
+    from playwright.sync_api import sync_playwright
+    exe = os.environ.get("FANTOMA_TEST_CHROMIUM") or "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+    pw = sync_playwright().start()
+    try:
+        browser = pw.chromium.launch(**({"executable_path": exe} if os.path.exists(exe) else {}))
+    except Exception as e:
+        pw.stop()
+        pytest.skip(f"no Chromium to launch: {e}")
+    page = browser.new_page()
+    page.set_content(html)
+
+    def close():
+        browser.close()
+        pw.stop()
+    return page, close
+
+
+_MENU = """
+<style>#css ul{display:none} #css:hover ul{display:block} #js ul{display:none}</style>
+<nav><ul>
+ <li id="js"><a id="jsa" href="/health">Health &amp; Household</a>
+   <ul><li><a href="/health/oral">Oral Care</a>
+     <ul><li><a href="/health/oral/children-s-dental-care.html">Children's Dental Care</a></li>
+         <li><a href="https://elsewhere.example/dental-floss">Dental Floss</a></li></ul></li></ul></li>
+ <li id="css"><a id="cssa" href="/home">Home &amp; Kitchen</a>
+   <ul><li><a href="/home/furniture">Furniture</a></li></ul></li>
+ <li><a href="/shown">Dental Floss Shown</a></li>
+</ul></nav>
+<script>
+ // Listens on the item, not the link, and for "enter", which does not bubble.
+ document.getElementById('js').addEventListener('mouseenter', function () {
+   this.querySelector('ul').style.display = 'block'; });
+</script>"""
+
+
+def test_hover_opens_a_script_menu_and_a_css_menu():
+    from types import SimpleNamespace
+    from fantoma.browser.actions import hover_element
+    page, close = _chromium_page(_MENU)
+    try:
+        engine = SimpleNamespace(get_page=lambda: page, humanizer=None)
+        assert not page.is_visible("text=Oral Care")
+        assert hover_element(engine, page.query_selector("#jsa"))
+        assert page.is_visible("text=Oral Care")
+        # Nothing answers the events here: only the real pointer opens it.
+        assert not page.is_visible("text=Furniture")
+        assert hover_element(engine, page.query_selector("#cssa"))
+        assert page.is_visible("text=Furniture")
+    finally:
+        close()
+
+
+def test_a_link_in_a_closed_menu_that_the_task_names_is_offered():
+    from fantoma.dom.accessibility import closed_menu_links
+    page, close = _chromium_page("")
+    try:
+        # A served page, since the links need a host to be compared with.
+        page.route("https://shop.example/", lambda r: r.fulfill(
+            status=200, content_type="text/html", body=_MENU))
+        page.goto("https://shop.example/")
+        got = closed_menu_links(
+            page, 'Open the "children dental care" category page filtered to under $78')
+        assert got == [("Health & Household > Oral Care > Children's Dental Care",
+                        "https://shop.example/health/oral/children-s-dental-care.html")]
+        # Shown links are in the normal list; other sites are not offered;
+        # a name the task does not spell out is not offered.
+        assert closed_menu_links(page, "Find dental floss shown in the menu") == []
+        assert closed_menu_links(page, "Find the cheapest dental floss") == []
+        assert closed_menu_links(page, "What is in my cart") == []
+    finally:
+        close()
+
+
+# ── Planned steps: read from the plan, and told the whole task ──
+
+def test_a_sentence_before_the_plan_is_not_a_step():
+    from fantoma.planner import _parse_subtasks
+    raw = ('Looking at the current state, the body is filled in. Here\'s the plan:\n\n'
+           '1. instruction: Type "Harry Potter movie series" in the Title field | mode: interact | done_when: Title is filled\n'
+           '2. instruction: Choose "movies" in the Forum dropdown | mode: interact | done_when: Forum shows movies\n')
+    steps = _parse_subtasks(raw)
+    assert [s.instruction for s in steps] == [
+        'Type "Harry Potter movie series" in the Title field', 'Choose "movies" in the Forum dropdown']
+    # A plain list with no numbers is still read line by line.
+    assert len(_parse_subtasks("Open the cart\nRead the total")) == 2
+
+
+def test_a_planned_step_is_shown_the_whole_task():
+    from fantoma.navigator import navigator_task_block
+    task = 'Post in the movies forum and ask for views with the prompt "your opinion"'
+    block = navigator_task_block("Fill in the Body field", "Body is filled", task)
+    assert '"your opinion"' in block and block.index("Whole task") < block.index("Subtask:")
+    # The flat run's subtask is the task itself: nothing is said twice.
+    assert "Whole task" not in navigator_task_block(task, "Done", task)
+    assert "Whole task" not in navigator_task_block(task, "Done")
+
+
+def test_the_model_is_told_not_to_swap_in_a_similar_action():
+    """Asked to change the address on a shipped order, which the shop does
+    not allow, the agent changed the account's default address instead."""
+    from fantoma.navigator import NAVIGATOR_SYSTEM
+    assert "nothing in its place" in NAVIGATOR_SYSTEM
+    assert "do not carry out a similar one instead" in NAVIGATOR_SYSTEM
+
+
+def test_the_control_in_the_row_the_task_names_survives_the_cut():
+    """A profile page lists 30 posts, each with its own Edit link. Which post
+    an Edit belongs to is only known once rows are read, and that used to
+    happen after the list was cut, so the named post's Edit was dropped."""
+    from fantoma.dom.accessibility import AccessibilityExtractor
+    names = ["Budget report", "Garden notes", "Travel log", "Recipe box", "Reading list",
+             "Car repairs", "Holiday plan", "Piano practice", "Tax return", "Shed build"]
+    rows = "".join(
+        f'<article><h2><a href="https://news.example/{n}">{names[n % 10]} part {n}</a></h2>'
+        f'<nav><a href="/p/{n}/edit">Edit</a> <button>Delete</button></nav></article>'
+        for n in range(30))
+    rows = rows.replace("Shed build part 29", "The Night Agent renewed")
+    page, close = _chromium_page(f"<main>{rows}</main>")
+    try:
+        ex = AccessibilityExtractor()
+        ex.begin_step(page, turn=True)
+        out = ex.extract(page, task="Edit my post on The Night Agent",
+                         mode="navigate", max_elements=12, dom_order=True)
+    finally:
+        close()
+    assert 'link "Edit" (in: The Night Agent renewed)' in out
+    assert 'button "Delete" (in: The Night Agent renewed)' in out
+
+
+def test_a_click_on_a_link_to_a_barred_site_is_named_as_such():
+    from types import SimpleNamespace
+    from fantoma.browser.domains import DomainPolicy
+    from fantoma.navigator import _barred_target
+
+    def tool(url, allowed):
+        return SimpleNamespace(
+            _dom=SimpleNamespace(_element=lambda n: {"role": "link", "name": "x", "_url": url}),
+            _engine=SimpleNamespace(domain_policy=DomainPolicy(allowed=allowed),
+                                    get_page=lambda: SimpleNamespace(url="https://forum.example/user/me")))
+
+    held = ["forum.example"]
+    assert _barred_target(tool("https://news.example/story", held), "click", {"element_id": 4}) == "news.example"
+    assert _barred_target(tool("/f/books/12", held), "click", {"element_id": 4}) == ""
+    # No site rules, or not a click: nothing to say.
+    assert _barred_target(tool("https://news.example/story", None), "click", {"element_id": 4}) == ""
+    assert _barred_target(tool("https://news.example/story", held), "type_text", {"element_id": 4}) == ""
+
+
+def test_a_start_that_fails_closes_the_browser(monkeypatch):
+    from fantoma import browser_tool
+    from fantoma.browser_tool import Fantoma
+
+    seen = {"stopped": 0}
+
+    class Engine:
+        def __init__(self, **kw): pass
+        def start(self): pass
+        def navigate(self, url): raise RuntimeError("invalid URL")
+        def stop(self): seen["stopped"] += 1
+
+    monkeypatch.setattr(browser_tool, "BrowserEngine", Engine)
+    tool = Fantoma()
+    with pytest.raises(RuntimeError):
+        tool.start("__NOT_AN_ADDRESS__")
+    assert seen["stopped"] == 1 and tool._engine is None
