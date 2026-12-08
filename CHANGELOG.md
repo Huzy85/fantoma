@@ -19,6 +19,9 @@ Found by running the agent (`Agent.run`) with a local model on the WebArena-Veri
 - `select` on a built dropdown that was already open (the agent clicked it, then chose) clicked it shut and found no option. An open dropdown is now left open.
 - A model that ended its action line with the outcome mark it sees in the history (`TYPE [62] "text" -> OK`) had the quotes and the mark typed into the field. The mark is dropped before the line is read.
 - After a good `TYPE` the agent's history no longer says "nothing on the page changed".
+- The agent's final answer now sees the list of actions already carried out. On a "do this" task a weaker model answered "I cannot click buttons" over a post the run had just made.
+- `select` aimed at an option of an open built list picks that option, and a path-style name ("f/books") matches the option "books".
+- An action line that names its control the way the history does (`CLICK button "Post"`) is understood when exactly one control has that role and name.
 - A plan that opened with a sentence ("Looking at the page, here is the plan:") had that sentence run as its first step.
 - A stuck run no longer falls back to a Google search of the task text when the site is on a local address or the task changes something on the site.
 

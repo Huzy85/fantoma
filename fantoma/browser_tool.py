@@ -545,8 +545,23 @@ class Fantoma:
                     popup: (el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || '')
                         .split(/\\s+/)[0],
                     open: el.getAttribute('aria-expanded') === 'true',
+                    option: r === 'option' && el.tagName !== 'OPTION',
+                    label: (el.getAttribute('aria-label') || el.innerText || '').trim(),
                 };
             }""")
+            # Path-style names ("f/books", "r/pics") are tried again by their
+            # last part, exact match only.
+            wants = [value.strip().lower()]
+            if "/" in wants[0] and wants[0].rsplit("/", 1)[-1]:
+                wants.append(wants[0].rsplit("/", 1)[-1])
+            # SELECT aimed at an option of an open list rather than at the
+            # dropdown: choosing it is a click on it.
+            if info and info.get("option"):
+                if (info.get("label") or "").lower() not in wants:
+                    return False
+                click_element(self._engine, element)
+                wait_for_dom_stable(page)
+                return True
             if not info or not info.get("dropdown"):
                 return False
             # Already open (the model clicked it first, then said SELECT): a
@@ -569,6 +584,13 @@ class Fantoma:
                     break
                 if target is None and want and want in label:
                     target = opt
+            if target is None and len(wants) > 1:
+                for i in range(min(options.count(), 200)):
+                    opt = options.nth(i)
+                    label = (opt.get_attribute("aria-label") or opt.inner_text() or "").strip().lower()
+                    if label == wants[1]:
+                        target, want = opt, wants[1]
+                        break
             if target is None:
                 return False
             chosen = target.element_handle()

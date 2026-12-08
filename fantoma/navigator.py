@@ -345,6 +345,7 @@ Rules:
 - Report every relevant value that appears in the page content below. Titles, prices, dates, specs, pronunciations, descriptions — extract and state them, paraphrasing naturally where that reads better than a raw quote.
 - Do not invent values from general knowledge that are not in the page content. If a specific asked-for value is genuinely absent from the page, note which value is missing — never default to "not on page" when the page actually contains the answer.
 - When notes from earlier pages are given, use them together with the page content. An answer that spans several pages (a count, a total, a list) needs both.
+- "Actions already carried out" lists what was done in the browser for this task, each with its result. When the task asks for something to be done (post, send, set, change, vote, open), the work is those actions: say what was done and what the page now shows. Never answer that you cannot click or act, and never treat a post, order or change made by those actions as someone else's.
 - """ + UNTRUSTED_NOTE
 
 
@@ -361,8 +362,32 @@ _OUTCOME_ECHO = re.compile(r'(?<=["\'\]])\s*->\s*(?:OK|FAILED|nothing happened)\
                            re.IGNORECASE)
 
 
-def _parse_actions(raw: str) -> list[tuple[str, dict]]:
-    """Parse LLM response into (action_type, params) tuples."""
+# An action that names its control the way "Actions so far" does
+# (CLICK button "Post") instead of by number.
+_NAMED_ACTION = re.compile(
+    r'(CLICK|TYPE|SELECT|HOVER)\s+([a-z]+)\s+"([^"]+)"(.*)$', re.IGNORECASE)
+
+
+def _number_named(line: str, dom) -> str:
+    """Rewrite `VERB role "name" ...` as `VERB [n] ...` when exactly one
+    listed control has that role and name; otherwise leave the line alone."""
+    m = _NAMED_ACTION.match(line)
+    if not m or dom is None:
+        return line
+    role, name = m.group(2).lower(), m.group(3)
+    hits = [i for i, el in enumerate(getattr(dom, "_last_interactive", []) or [])
+            if el.get("role", "") == role and el.get("name", "") == name]
+    if len(hits) != 1:
+        return line
+    el = dom._last_interactive[hits[0]]
+    return f"{m.group(1)} [{el['index'] if 'index' in el else hits[0]}]{m.group(4)}"
+
+
+def _parse_actions(raw: str, dom=None) -> list[tuple[str, dict]]:
+    """Parse LLM response into (action_type, params) tuples.
+
+    `dom`, when given, lets a control named by role and name stand in for
+    its number."""
     results = []
     for line in (raw or "").strip().split("\n"):
         line = line.strip()
@@ -372,6 +397,7 @@ def _parse_actions(raw: str) -> list[tuple[str, dict]]:
         # with the outcome mark (TYPE [62] "text" -> OK). The mark was typed
         # into the field, quotes and all.
         line = _OUTCOME_ECHO.sub("", line)
+        line = _number_named(line, dom)
 
         if line[:6].upper() == "WEBMCP":
             from fantoma.webmcp import parse_action_line
@@ -681,7 +707,7 @@ class Navigator:
             self._meter.prompt_chars = len(system) + len(user_msg)
 
             raw = llm.chat(messages, max_tokens=_STEP_TOKENS)
-            actions = _parse_actions(raw) if raw else []
+            actions = _parse_actions(raw, getattr(fantoma, "_dom", None)) if raw else []
             if _LOG_RAW:
                 log.info("LLM raw (%d chars, %d actions): %r", len(raw or ""),
                          len(actions), store.mask(raw or "", current_url)[:600])
@@ -1221,6 +1247,13 @@ class Navigator:
             notes_block = ("Notes taken on earlier pages of this site:\n"
                            + wrap_untrusted("\n".join(f"- {n}" for n in kept), page.url)
                            + "\n\n") if kept else ""
+            # What was done, with results. Without it a "do this" task reads
+            # as a fresh request: a weaker model answered "I cannot click
+            # buttons" over a post it had just made (measured 2026-12-09).
+            done = [h for h in (getattr(self, "_history", None) or [])][-25:]
+            if done:
+                notes_block += ("Actions already carried out for this task:\n"
+                                + wrap_untrusted("\n".join(done), page.url) + "\n\n")
             log.info(
                 "Extract: body=%d chars title=%r url=%s",
                 len(body), title[:80], page.url,

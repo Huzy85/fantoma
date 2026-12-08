@@ -1006,6 +1006,63 @@ def test_a_dropdown_the_model_already_opened_is_not_closed_by_select(opened_firs
         close()
 
 
+@pytest.mark.parametrize("aim,value,ok", [
+    ("#box", "f/books", True),            # path-style name, matched by its last part
+    ("li:nth-child(2)", "books", True),   # SELECT aimed at the option itself
+    ("li:nth-child(1)", "books", False),  # the wrong option is not clicked
+])
+def test_select_copes_with_how_models_name_a_built_option(aim, value, ok):
+    from types import SimpleNamespace
+    from fantoma.browser_tool import Fantoma
+    page, close = _chromium_page(_TOGGLE_DROPDOWN)
+    try:
+        tool = Fantoma.__new__(Fantoma)
+        tool._engine = SimpleNamespace(get_page=lambda: page, humanizer=None)
+        if aim != "#box":
+            page.click("#box")
+        assert tool._select_custom_dropdown(page, page.query_selector(aim), value) is ok
+        assert page.inner_text("#box") == ("books" if ok else "Choose one")
+    finally:
+        close()
+
+
+def test_the_final_answer_is_told_what_was_already_done():
+    """A "do this" task ended with "I cannot click buttons" over a post the
+    run had just made: the answer step saw the page but not the actions."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+    from fantoma import navigator as nav
+    n = nav.Navigator.__new__(nav.Navigator)
+    n._notes, n._history = [], ['CLICK button "Create submission" -> OK, now on /f/funny/10/x']
+    page = SimpleNamespace(url="http://localhost:9999/f/funny/10/x")
+    fantoma = SimpleNamespace(_engine=SimpleNamespace(get_page=lambda: page))
+    llm = MagicMock(); llm.chat.return_value = "Posted."
+    with patch.object(nav, "page_to_markdown", return_value={"markdown": "body", "title": "t"}):
+        assert n._extract_answer(SimpleNamespace(instruction="Re-post it"), fantoma, llm) == "Posted."
+    system, user = (m["content"] for m in llm.chat.call_args[0][0])
+    assert "Actions already carried out" in system
+    assert 'CLICK button "Create submission" -> OK' in user
+    assert user.index("Actions already carried out") < user.index("Page content:")
+
+
+def test_a_control_named_the_way_the_history_names_it_is_understood():
+    """Gemma wrote `TYPE textbox "Comment" "..."` and `CLICK button "Post"`,
+    copying "Actions so far"; both lines were thrown away."""
+    from types import SimpleNamespace
+    from fantoma.navigator import _parse_actions
+    dom = SimpleNamespace(_last_interactive=[
+        {"role": "textbox", "name": "Comment", "index": 86},
+        {"role": "button", "name": "Post", "index": 91},
+        {"role": "link", "name": "Edit", "index": 4},
+        {"role": "link", "name": "Edit", "index": 9}])
+    reply = 'TYPE textbox "Comment" "Wonderful journey"\nCLICK button "Post" -> OK\nCLICK link "Edit"'
+    assert _parse_actions(reply, dom) == [
+        ("type_text", {"element_id": 86, "text": "Wonderful journey"}),
+        ("click", {"element_id": 91})]          # two "Edit" links: not guessed
+    assert _parse_actions('CLICK [3]', dom) == [("click", {"element_id": 3})]
+    assert _parse_actions('CLICK button "Post"') == []
+
+
 def test_an_echoed_outcome_mark_is_not_typed_into_the_field():
     from fantoma.navigator import _parse_actions
     assert _parse_actions('TYPE [62] "It grows well." -> OK') == [
