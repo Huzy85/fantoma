@@ -37,6 +37,9 @@ def click_element(engine, element_or_selector):
     if not element:
         return False
 
+    if engine.humanizer:
+        engine.humanizer.wait_turn()
+
     # Get element role/type to pick the right key
     tag_and_type = element.evaluate("""el => ({
         tag: el.tagName.toLowerCase(),
@@ -237,6 +240,9 @@ def type_into(engine, element_or_selector, text: str, clear_first: bool = True):
 
     if not element:
         return False
+
+    if engine.humanizer:
+        engine.humanizer.wait_turn()
 
     if not _focus_element(page, element):
         return False

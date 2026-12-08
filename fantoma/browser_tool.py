@@ -574,6 +574,8 @@ class Fantoma:
         page = self._engine.get_page()
         pre_url = page.url
         try:
+            if self._engine.humanizer:
+                self._engine.humanizer.wait_turn()
             page.keyboard.press(key)
             # Enter in a search box submits a form; give the navigation
             # the same chance to land as a click gets before the state

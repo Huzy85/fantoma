@@ -44,8 +44,11 @@ def test_the_reading_pause_goes_through_the_engine(monkeypatch):
     e.humanizer.reading_pause_range = (0.5, 0.5)
     e.humanizer.action_delay = (0.25, 0.25)
     e.humanizer.reading_pause()
+    e.humanizer.wait_turn()
     e.humanizer.action_pause()
-    assert page.waits == [500.0, 250.0]
+    e.humanizer.wait_turn()
+    assert len(page.waits) == 2
+    assert 490 < page.waits[0] <= 500 and 240 < page.waits[1] <= 250
 
 
 def test_pause_still_waits_when_there_is_no_usable_page(monkeypatch):
@@ -62,4 +65,5 @@ def test_a_humanizer_on_its_own_sleeps(monkeypatch):
     monkeypatch.setattr("time.sleep", slept.append)
     h = Humanizer(reading_pause_range=(0.3, 0.3))
     h.reading_pause()
-    assert slept == [0.3]
+    h.wait_turn()
+    assert len(slept) == 1 and 0.29 < slept[0] <= 0.3

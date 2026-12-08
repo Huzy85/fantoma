@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Clicks and page loads answer sooner.** Fantoma used to sleep 1 to 3 s after every click and 1.5 to 4 s after every page load before the result went back to the caller. Those gaps are now booked instead of slept: the next click, typed text or key press waits only for what is left of the gap, so a caller that takes a second or two to decide (any agent) waits for nothing, and a script that fires actions back to back is still spaced out. The gaps themselves are shorter (0.5 to 1.5 s after a click, 1 to 2.5 s after a page load). Measured on Camoufox with 1.5 s between commands: a click 0.4 s (was 1.6 to 2.9), a page change 1.4 s (was 3.1 to 5.1), the first open 4.6 to 5.1 s (was 7.0 to 8.0). The typing rhythm is unchanged.
+- **An action waits for the data it asked for.** A button that saves through `fetch` or XHR leaves the page still until the answer comes back, and the old sleep covered that gap by accident. The settle step now waits for the page's own data calls (3 s at most per action; a call older than 3 s is treated as a long poll or a stream and ignored), then lets the page draw the answer.
+
 ## 0.14.0 — 2026-12-08
 
 ### Security

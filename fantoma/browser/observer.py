@@ -180,6 +180,11 @@ _DOM_STABLE_JS = """(args) => {
 
 
 NAV_WAIT_MS = 10000
+# Data calls (fetch, XHR) the page has out. One older than CALL_AGE seconds is
+# a long poll or a stream and is never waited on; one settle waits on calls for
+# CALL_WAIT_MS at most, however many follow each other.
+CALL_AGE = 3.0
+CALL_WAIT_MS = 3000
 
 
 class _NavWatch:
@@ -196,22 +201,44 @@ class _NavWatch:
     def __init__(self, page):
         self.pending = set()
         self.landing = 0.0          # a load just finished; the new page is about to appear
+        # Data calls the page has out: request -> when it was asked for. A
+        # button that saves through fetch leaves the page still until the
+        # answer comes, so "the page stopped changing" passes too early. The
+        # 1-3 s pause after every click used to cover this by accident.
+        self.calls = {}
         page.on("request", lambda r: self._asked(page, r))
         page.on("requestfinished", self._answered)
-        page.on("requestfailed", lambda r: self.pending.discard(r))
+        page.on("requestfailed", self._failed)
         page.on("framenavigated", lambda f: self._arrived(page, f))
 
     def _asked(self, page, request):
         try:
             if request.is_navigation_request() and request.frame == page.main_frame:
                 self.pending.add(request)
+            elif request.resource_type in ("fetch", "xhr"):
+                if len(self.calls) > 200:
+                    self.calling()
+                self.calls[request] = time.monotonic()
         except Exception:
             pass
 
     def _answered(self, request):
+        self.calls.pop(request, None)
         if request in self.pending:
             self.pending.discard(request)
             self.landing = time.monotonic() + 0.5
+
+    def _failed(self, request):
+        self.calls.pop(request, None)
+        self.pending.discard(request)
+
+    def calling(self) -> bool:
+        """A data call asked for in the last CALL_AGE seconds is still out."""
+        cutoff = time.monotonic() - CALL_AGE
+        for request, asked in list(self.calls.items()):
+            if asked < cutoff:
+                del self.calls[request]     # a long poll or a stream: not waited on again
+        return bool(self.calls)
 
     def _arrived(self, page, frame):
         try:
@@ -221,6 +248,7 @@ class _NavWatch:
         if top:
             # The tab is on a new page: whatever was asked for before is over.
             self.pending.clear()
+            self.calls.clear()
             self.landing = 0.0
 
     def busy(self) -> bool:
@@ -257,6 +285,22 @@ def wait_for_navigation(page, timeout: int = NAV_WAIT_MS) -> bool:
     return True
 
 
+def wait_for_calls(page, timeout: int = CALL_WAIT_MS) -> bool:
+    """Wait for the data calls (fetch, XHR) the page has out.
+    True when there was one to wait for (answered or not)."""
+    nav = getattr(page, "_fantoma_nav", None)
+    if timeout <= 0 or not isinstance(nav, _NavWatch) or not nav.calling():
+        return False
+    deadline = time.monotonic() + timeout / 1000.0
+    while nav.calling() and time.monotonic() < deadline:
+        try:
+            page.wait_for_timeout(40)
+        except Exception:
+            if getattr(page, "is_closed", lambda: False)():
+                break
+    return True
+
+
 def wait_for_dom_stable(page, timeout: int = 5000, debounce: int = 300) -> bool:
     """Wait until the DOM stops changing for `debounce` ms.
 
@@ -270,8 +314,11 @@ def wait_for_dom_stable(page, timeout: int = 5000, debounce: int = 300) -> bool:
         debounce: Quiet period in ms (default 300)
 
     When the action started a page load, the wait goes on until that page
-    has arrived and gone quiet too. The whole call is capped at
-    `timeout` + NAV_WAIT_MS (15 s by default), however many pages follow.
+    has arrived and gone quiet too. When it started a data call (fetch or
+    XHR), the wait goes on until the answer is in (CALL_WAIT_MS at most for
+    the whole call) and the page has gone quiet again. The whole call is
+    capped at `timeout` + NAV_WAIT_MS (15 s by default), however many pages
+    follow.
 
     Returns:
         True if DOM stabilized, False if hard timeout hit
@@ -287,6 +334,8 @@ def wait_for_dom_stable(page, timeout: int = 5000, debounce: int = 300) -> bool:
 
     def left() -> int:
         return max(0, int((deadline - time.monotonic()) * 1000))
+
+    call_ms = CALL_WAIT_MS
 
     for _ in range(4):
         replaced = False
@@ -305,6 +354,11 @@ def wait_for_dom_stable(page, timeout: int = 5000, debounce: int = 300) -> bool:
             if callable(closed) and closed() is True:
                 break
         if wait_for_navigation(page, min(NAV_WAIT_MS, left())) or on_hop_page(page):
+            continue
+        began = time.monotonic()
+        if wait_for_calls(page, min(call_ms, left())):
+            # The answer is in (or its time is up): let the page draw it.
+            call_ms -= int((time.monotonic() - began) * 1000)
             continue
         if not replaced:
             break
