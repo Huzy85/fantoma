@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "fantoma",
-  "version": "0.13.3",
+  "version": "0.14.0",
   "description": "Accessibility-tree browser for AI agents. Reads pages that block normal fetchers, logs in, extracts data and runs multi-step browser tasks, all on your own machine.",
   "author": {
     "name": "Petru",

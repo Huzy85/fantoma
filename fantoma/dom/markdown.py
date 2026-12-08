@@ -389,6 +389,14 @@ def page_to_markdown(
                   "url": url if isinstance(url, str) else "", "markdown": ""}
 
     md = _tidy(result.get("markdown") or "")
+    if main_only and not selector and not error:
+        # A status or alert box usually sits outside the main block that
+        # main_only keeps, and it is the page's answer to the last action.
+        from fantoma.dom.messages import page_messages
+        have = " ".join(md.split())
+        extra = [m for m in page_messages(page) if m not in have]
+        if extra:
+            md = "\n".join(f"> {m}" for m in extra) + ("\n\n" + md if md else "")
     truncated = False
     if max_chars and len(md) > max_chars:
         cut = md.rfind("\n\n", 0, max_chars)

@@ -9,6 +9,7 @@ Limitations:
 - Observer disconnected after collection to prevent memory leaks.
 """
 import logging
+import time
 
 log = logging.getLogger("fantoma.observer")
 
@@ -178,6 +179,84 @@ _DOM_STABLE_JS = """(args) => {
 }"""
 
 
+NAV_WAIT_MS = 10000
+
+
+class _NavWatch:
+    """Which top-level page loads a tab has asked for and not yet got.
+
+    Pressing Enter in a form sends the form and the old page then sits
+    perfectly still until the answer arrives. A wait for "the page stopped
+    changing" passes at once, and the page was read half way through the
+    move: on a login that answers with a redirect, the report showed the
+    in-between page (found 2026-12-07 in agent transcripts, where the reply
+    after `type --enter` had no title and the form's own address).
+    """
+
+    def __init__(self, page):
+        self.pending = set()
+        self.landing = 0.0          # a load just finished; the new page is about to appear
+        page.on("request", lambda r: self._asked(page, r))
+        page.on("requestfinished", self._answered)
+        page.on("requestfailed", lambda r: self.pending.discard(r))
+        page.on("framenavigated", lambda f: self._arrived(page, f))
+
+    def _asked(self, page, request):
+        try:
+            if request.is_navigation_request() and request.frame == page.main_frame:
+                self.pending.add(request)
+        except Exception:
+            pass
+
+    def _answered(self, request):
+        if request in self.pending:
+            self.pending.discard(request)
+            self.landing = time.monotonic() + 0.5
+
+    def _arrived(self, page, frame):
+        try:
+            top = frame == page.main_frame
+        except Exception:
+            top = True
+        if top:
+            # The tab is on a new page: whatever was asked for before is over.
+            self.pending.clear()
+            self.landing = 0.0
+
+    def busy(self) -> bool:
+        return bool(self.pending) or time.monotonic() < self.landing
+
+
+def watch_navigation(page) -> None:
+    """Start noting the page loads `page` asks for (safe to call again)."""
+    if page is None or isinstance(getattr(page, "_fantoma_nav", None), _NavWatch):
+        return
+    try:
+        page._fantoma_nav = _NavWatch(page)
+    except Exception as e:
+        log.debug("navigation watch not installed: %s", e)
+
+
+def wait_for_navigation(page, timeout: int = NAV_WAIT_MS) -> bool:
+    """Wait for a page load that has been asked for and has not arrived.
+    True when there was one to wait for (arrived or not)."""
+    nav = getattr(page, "_fantoma_nav", None)
+    if not isinstance(nav, _NavWatch) or not nav.busy():
+        return False
+    deadline = time.monotonic() + timeout / 1000.0
+    while nav.busy() and time.monotonic() < deadline:
+        try:
+            page.wait_for_timeout(40)
+        except Exception:
+            # the document is being replaced: that is the load arriving
+            if getattr(page, "is_closed", lambda: False)():
+                break
+    if nav.busy():
+        nav.pending.clear()         # a load that never answers stalls one read, not every later one
+        nav.landing = 0.0
+    return True
+
+
 def wait_for_dom_stable(page, timeout: int = 5000, debounce: int = 300) -> bool:
     """Wait until the DOM stops changing for `debounce` ms.
 
@@ -187,19 +266,46 @@ def wait_for_dom_stable(page, timeout: int = 5000, debounce: int = 300) -> bool:
 
     Args:
         page: Playwright page object
-        timeout: Hard timeout in ms (default 5000)
+        timeout: Hard timeout in ms for one page to go quiet (default 5000)
         debounce: Quiet period in ms (default 300)
+
+    When the action started a page load, the wait goes on until that page
+    has arrived and gone quiet too. The whole call is capped at
+    `timeout` + NAV_WAIT_MS (15 s by default), however many pages follow.
 
     Returns:
         True if DOM stabilized, False if hard timeout hit
     """
-    try:
-        # A redirect hop page that Fantoma's domain policy served is not a
-        # stable page: wait it out (at most 5 s) and report False if it stays.
-        from fantoma.browser.domains import settle_hops
-        if not settle_hops(page, min(timeout, 5000)):
-            return False
-        return page.evaluate(_DOM_STABLE_JS, [timeout, debounce])
-    except Exception as e:
-        log.debug("DOM stability wait failed: %s — assuming navigation", e)
-        return True
+    # A page can be still because it is waiting for the next one: a form was
+    # sent, a slow link was followed, a redirect hop page (served by Fantoma's
+    # domain policy, see settle_hops) has asked for its target. So after each
+    # settle, wait for any page load that is still out and settle again; a few
+    # rounds cover a chain of redirects.
+    from fantoma.browser.domains import on_hop_page, settle_hops
+    stable = True
+    deadline = time.monotonic() + (timeout + NAV_WAIT_MS) / 1000.0
+
+    def left() -> int:
+        return max(0, int((deadline - time.monotonic()) * 1000))
+
+    for _ in range(4):
+        replaced = False
+        budget = min(timeout, left())
+        if budget < debounce:
+            break
+        try:
+            # A hop page is not a stable page: wait it out (at most 5 s).
+            stable = bool(settle_hops(page, min(budget, 5000))
+                          and page.evaluate(_DOM_STABLE_JS, [min(timeout, left()), debounce]))
+        except Exception as e:
+            # The document went away under the wait: a new page is arriving.
+            log.debug("DOM stability wait failed: %s — assuming navigation", e)
+            stable = replaced = True
+            closed = getattr(page, "is_closed", None)
+            if callable(closed) and closed() is True:
+                break
+        if wait_for_navigation(page, min(NAV_WAIT_MS, left())) or on_hop_page(page):
+            continue
+        if not replaced:
+            break
+    return stable

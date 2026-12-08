@@ -1117,6 +1117,11 @@ def cmd_skill(install_dir=None, force=False, project=False):
 def main():
     # Step commands (open, click, type ...) talk to a session keeper and need
     # none of what the rest of this file loads.
+    if sys.argv[1:] in (["--version"], ["-V"]):
+        from fantoma import __version__
+        print(f"fantoma {__version__}")
+        return
+
     from fantoma import stepcli
     if stepcli.handles(sys.argv[1:]):
         sys.exit(stepcli.main(sys.argv[1:]))
@@ -1141,6 +1146,7 @@ Drive it yourself, one step at a time (no LLM needed; see `fantoma open --help`)
   click N | type N "text" | select N "option" | press KEY | scroll [down|up]
   goto URL | back | tabs | tab N | read | screenshot FILE
   close           Close the session       sessions   List open sessions
+  --version       Print the installed version
 
 Examples:
   fantoma setup

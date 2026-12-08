@@ -40,7 +40,15 @@ guard that is locked in place (window.WebSocket cannot be reassigned or
 deleted, and WebSocket.prototype.constructor is the guard). The check is on
 the URL text only: a name that resolves to a loopback or private address
 (127.0.0.1.nip.io) passes, because page JavaScript cannot resolve names.
-Ones opened from inside a web worker are not checked at all.
+
+Requests made inside a web worker (fetch, importScripts, a worker started by a
+worker, shared workers) are a separate case. Chromium reports them to the
+route handler. Camoufox's driver does not, so on Camoufox the same rules also
+run inside the browser, in a small generated add-on that sees every request
+whatever made it, WebSockets included: see fantoma/browser/netfilter.py.
+
+Still open, Chromium only: a WebSocket opened inside a worker. No route sees a
+WebSocket and the page guard does not run in workers, so it is not checked.
 
 Redirects, strict mode, in detail. The browser is never allowed to follow a
 3xx itself. A navigation that is answered with a permitted redirect gets a
@@ -85,19 +93,22 @@ log = logging.getLogger("fantoma.domains")
 
 _NETWORK_SCHEMES = {"http", "https", "ws", "wss", "ftp"}
 
-_WS_GUARD = r"""
-(() => {
-  const allowed = __ALLOWED__, blocked = __BLOCKED__, blockPrivate = __BLOCK_PRIVATE__;
-  const install = (window) => {
-  const Native = window.WebSocket;
-  if (!Native) return;
+# Host tests in JavaScript, the same ones _matches and _is_private_host make in
+# Python. One copy, used by the WebSocket guard below and by the request filter
+# that runs inside Camoufox (fantoma/browser/netfilter.py).
+HOST_RULES_JS = r"""
   const matches = (host, p) => p.startsWith('*.') ? host.endsWith(p.slice(1))
       : host === p || host.endsWith('.' + p);
   const NAMES = ['localhost', 'ip6-localhost', 'ip6-loopback', 'metadata',
                  'metadata.google.internal', 'instance-data', 'host.docker.internal'];
   const SUFFIXES = ['.localhost', '.internal', '.local', '.lan', '.home', '.home.arpa'];
-  const v4Private = (a, b) => a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127)
+  // c is the third number: the protocol, documentation and benchmark ranges
+  // (192.0.0.0/24, 192.0.2.0/24, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24)
+  // are private to Python's ipaddress, so they are here too.
+  const v4Private = (a, b, c) => a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127)
       || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+      || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19))
+      || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)
       || a >= 224;
   const v6Private = (h) => {
     let t = h.toLowerCase();
@@ -116,22 +127,31 @@ _WS_GUARD = r"""
     if (g.length !== 8 || g.some(n => isNaN(n))) return true;
     const zero5 = g.slice(0, 5).every(n => n === 0);
     if (zero5 && g[5] === 0 && g[6] === 0 && g[7] <= 1) return true;           // :: and ::1
-    if (zero5 && (g[5] === 0xffff || g[5] === 0)) return v4Private(g[6] >> 8, g[6] & 255); // mapped, compatible
+    if (zero5 && (g[5] === 0xffff || g[5] === 0)) return v4Private(g[6] >> 8, g[6] & 255, g[7] >> 8); // mapped, compatible
     if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every(n => n === 0))
-      return v4Private(g[6] >> 8, g[6] & 255);                                // NAT64
+      return v4Private(g[6] >> 8, g[6] & 255, g[7] >> 8);                     // NAT64
     if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80) return true; // unique-local, link-local
+    if ((g[0] & 0xff00) === 0xff00) return true;                              // multicast
     return false;
   };
   const isPrivate = (host) => {
     if (host.startsWith('[') && host.endsWith(']')) return v6Private(host.slice(1, -1));
     // The URL parser has already turned 127.1, 0x7f000001 and 2130706433 into dotted decimal.
     const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
-    if (m) return v4Private(+m[1], +m[2]);
+    if (m) return v4Private(+m[1], +m[2], +m[3]);
     return NAMES.includes(host) || SUFFIXES.some(x => host.endsWith(x));
   };
-  const permits = (url) => {
+"""
+
+_WS_GUARD = r"""
+(() => {
+  const allowed = __ALLOWED__, blocked = __BLOCKED__, blockPrivate = __BLOCK_PRIVATE__;
+  const install = (window) => {
+  const Native = window.WebSocket;
+  if (!Native) return;
+__HOST_RULES__  const permits = (url) => {
     let host;
-    try { host = new URL(url, window.location.href).hostname.toLowerCase().replace(/\.$/, ''); }
+    try { host = new URL(url, window.location.href).hostname.toLowerCase().replace(/\.+$/, ''); }
     catch (e) { return false; }
     if (blocked.some(p => matches(host, p))) return false;
     if (blockPrivate && isPrivate(host) && !allowed.some(p => matches(host, p))) return false;
@@ -179,7 +199,8 @@ _WS_GUARD = r"""
 
 
 def _ws_guard_script(allowed, blocked, block_private) -> str:
-    return (_WS_GUARD.replace("__ALLOWED__", json.dumps(allowed))
+    return (_WS_GUARD.replace("__HOST_RULES__", HOST_RULES_JS)
+            .replace("__ALLOWED__", json.dumps(allowed))
             .replace("__BLOCKED__", json.dumps(blocked))
             .replace("__BLOCK_PRIVATE__", "true" if block_private else "false"))
 
@@ -842,6 +863,9 @@ class DomainPolicy:
         # SecurityError a browser throws for a forbidden port.
         try:
             from fantoma.browser.stealth import add_page_script
-            add_page_script(context, _ws_guard_script(self.allowed, self.blocked, self.block_private))
+            # True: permits() refuses a private host whenever a policy is on, so
+            # the guard does too. With block_private alone it used to; with only
+            # a block-list it let a page open ws://127.0.0.1.
+            add_page_script(context, _ws_guard_script(self.allowed, self.blocked, True))
         except Exception as e:
             log.warning("domain policy: could not guard websockets: %s", e)

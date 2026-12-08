@@ -14,13 +14,19 @@ import time
 log = logging.getLogger("fantoma.actions")
 
 
+# <input> types that Enter (or Space) presses, as it does a button. Every
+# other type holds a value, and Enter in it submits the form.
+_PRESSABLE_INPUTS = ("button", "submit", "reset", "image", "checkbox", "radio", "file")
+
+
 def click_element(engine, element_or_selector):
     """Activate an element via focus + keyboard — no mouse events.
 
     Uses the accessibility interaction model: focus the element, then
     press Enter (links, buttons) or Space (checkboxes, radios). This
     produces zero mouse telemetry. Falls back to JS el.click() if
-    keyboard activation doesn't work.
+    keyboard activation doesn't work. A text box or other value field is
+    focused and clicked with no key press, so the click never sends its form.
     """
     page = engine.get_page()
     if isinstance(element_or_selector, str):
@@ -36,6 +42,7 @@ def click_element(engine, element_or_selector):
         tag: el.tagName.toLowerCase(),
         type: (el.getAttribute('type') || '').toLowerCase(),
         role: (el.getAttribute('role') || '').toLowerCase(),
+        editable: !!el.isContentEditable,
     })""")
     tag = tag_and_type["tag"]
     el_type = tag_and_type["type"]
@@ -60,6 +67,13 @@ def click_element(engine, element_or_selector):
     # synthetic el.click() instead, which still sends no mouse telemetry.
     native = tag in ("a", "button", "input", "select", "textarea", "summary", "option", "label", "area")
     key = "Space" if is_checkbox else "Enter"
+    # A field you type or pick a value in is not activated by Enter: there,
+    # Enter submits the form (or adds a line). Clicking the only box of a
+    # search form sent the empty form. Found 2026-12-07 in agent transcripts:
+    # "click the box, then type" is how a model works. A click on such a field
+    # puts the cursor in it and tells the page it was clicked, nothing more.
+    entry_field = (tag == "textarea" or bool(tag_and_type.get("editable"))
+                   or (tag == "input" and el_type not in _PRESSABLE_INPUTS))
     # A key press goes to whatever has focus. If focus did not land on this
     # element (an <a> with no href is not focusable, nor is a disabled
     # control), Enter would activate something else and the click would be
@@ -71,7 +85,7 @@ def click_element(engine, element_or_selector):
     except Exception:
         focused = False
     try:
-        if not focused:
+        if not focused or entry_field:
             element.evaluate("el => el.click()")
         elif native:
             page.keyboard.press(key)

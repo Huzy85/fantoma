@@ -133,3 +133,20 @@ def test_install_project_flag_from_the_command_line(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(sys, "argv", ["fantoma", "skill", "--install", "gemini", "--project"])
     cli.main()
     assert (tmp_path / ".gemini" / "skills" / "fantoma" / "SKILL.md").is_file()
+
+
+def test_version_flag_prints_the_version(monkeypatch, capsys):
+    import fantoma
+    for flag in ("--version", "-V"):
+        monkeypatch.setattr(sys, "argv", ["fantoma", flag])
+        cli.main()
+        assert capsys.readouterr().out.strip() == f"fantoma {fantoma.__version__}"
+
+
+def test_skill_does_not_forbid_a_password_the_person_gave():
+    # An absolute "never put a password on the command line" made agents give
+    # up on tasks whose password was in the request (gate A, 2026-12-07).
+    text = BUNDLED.read_text()
+    assert "Never put a password" not in text
+    assert "typed as given" in text and "--secret NAME" in text
+    assert "do not create or edit it" in text

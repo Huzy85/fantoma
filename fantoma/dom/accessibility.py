@@ -740,6 +740,16 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
         output.append(above_hint)
         output.append("")
 
+    # What the page is saying right now ("You logged out", "Wrong password").
+    # It used to be lost: the box's Close link was listed and its words were not.
+    from fantoma.dom.messages import page_messages
+    messages = page_messages(page)
+    if messages:
+        output.append("Messages:")
+        for m in messages:
+            output.append(f"  {m}")
+        output.append("")
+
     if interactive:
         # Deliberately NOT deduplicated. Every element here is an interactive
         # control, and repeated controls are almost always distinct targets:

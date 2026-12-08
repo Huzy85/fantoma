@@ -18,6 +18,7 @@ _IGNORE_HTTPS_ERRORS = os.environ.get("FANTOMA_IGNORE_HTTPS_ERRORS", "").lower()
 
 
 from fantoma.browser.domains import DomainBlocked, DomainPolicy, settle_hops
+from fantoma.browser import netfilter
 
 _ATTACH_WARNED = False
 
@@ -82,6 +83,9 @@ class BrowserEngine:
         self._camoufox_cm = None
         self._playwright = None
         self._persistent = False
+        # The site rules as an add-on inside Camoufox, which is where a
+        # request from a page's worker can be stopped (see netfilter.py).
+        self._filter = None
         # Page events worth telling the model about. Playwright dismisses
         # dialogs nobody handles, so a "Delete this? OK/Cancel" confirm was
         # silently cancelled while the click reported success. Popups opened
@@ -157,6 +161,20 @@ class BrowserEngine:
         if old.block_private:
             return
         policy = DomainPolicy(old.allowed, old.blocked, strict=old.strict, block_private=True)
+        if self._filter is not None and self._context is not None:
+            # First the filter inside the browser, from a blank page of our
+            # own: the page that is open may forbid the request that carries
+            # the message. If the filter does not answer, nothing changes and
+            # the caller hears about it.
+            scratch = self._context.new_page()
+            self._popup_count = max(0, self._popup_count - 1)  # opened by us, not the site
+            try:
+                self._filter.refuse_private(scratch)
+            finally:
+                try:
+                    scratch.close()
+                except Exception:
+                    pass
         self.domain_policy = policy
         # The newest route decides first and it holds the old lists too, so
         # the earlier policy's route never sees a request it would refuse.
@@ -200,6 +218,16 @@ class BrowserEngine:
             self._start_chromium()
         else:
             self._start_camoufox()
+            if self._filter is not None and self.domain_policy.active:
+                # The add-on is not listening for the first second or two.
+                # No page is loaded before it is, and if it never comes up
+                # the browser is closed again: rules that only half apply
+                # are worse than a clear failure.
+                try:
+                    self._filter.wait_ready(self._page)
+                except Exception:
+                    self.stop()
+                    raise
         if self.domain_policy.active and not self.attached:
             self.domain_policy.install(self._context)
             _log.info("Domain policy on: allowed=%s blocked=%s",
@@ -287,6 +315,18 @@ class BrowserEngine:
         d, self.last_dialog = self.last_dialog, None
         return d
 
+    def _drop_filter(self):
+        if self._filter is not None:
+            self._filter.remove()
+            self._filter = None
+
+    def _enter_camoufox(self):
+        try:
+            return self._camoufox_cm.__enter__()
+        except BaseException:
+            self._drop_filter()   # the browser never started: no add-on folder left behind
+            raise
+
     def _start_camoufox(self):
         """Launch Camoufox browser. Uses persistent profile if profile_dir is set."""
         # glibc 2.42+ (Fedora 43 / Linux 6.7+): madvise(MADV_GUARD_INSTALL) is
@@ -318,6 +358,10 @@ class BrowserEngine:
         # Native stealth patches (hardwareConcurrency, buildID, timer precision)
         from fantoma.browser.stealth import get_camoufox_config
         stealth_config = get_camoufox_config()
+        self._drop_filter()
+        if netfilter.enabled():
+            self._filter = netfilter.CamoufoxFilter(self.domain_policy)
+            stealth_config["addons"] = list(stealth_config.get("addons") or []) + [self._filter.path]
 
         if self.profile_dir:
             self._persistent = True
@@ -335,7 +379,7 @@ class BrowserEngine:
                 cm_kwargs["screen"] = screen
             self._camoufox_cm = Camoufox(**cm_kwargs)
             # persistent_context returns a BrowserContext directly
-            self._context = self._camoufox_cm.__enter__()
+            self._context = self._enter_camoufox()
             self._browser = None
             # Use existing page or create one
             pages = self._context.pages
@@ -352,7 +396,7 @@ class BrowserEngine:
             if screen:
                 cm_kwargs["screen"] = screen
             self._camoufox_cm = Camoufox(**cm_kwargs)
-            self._browser = self._camoufox_cm.__enter__()
+            self._browser = self._enter_camoufox()
             self._context = self._browser.new_context(ignore_https_errors=_IGNORE_HTTPS_ERRORS,
                                                        service_workers="block")
             self._page = self._context.new_page()
@@ -634,6 +678,7 @@ class BrowserEngine:
             self._context = None
             self._browser = None
             self._camoufox_cm = None
+            self._drop_filter()
 
     def navigate(self, url: str, wait_until: str = "domcontentloaded", timeout: int = 30000):
         """Navigate to URL with human-like delay after."""
@@ -791,6 +836,11 @@ class BrowserEngine:
 
     def get_page(self):
         """Return the Playwright page object (for DOM extractor)."""
+        if self._page is not None:
+            # Every action starts by asking for the page, so this is where the
+            # tab in use gets its page-load watch (see observer._NavWatch).
+            from fantoma.browser.observer import watch_navigation
+            watch_navigation(self._page)
         return self._page
 
     def get_url(self) -> str:

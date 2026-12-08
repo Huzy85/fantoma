@@ -21,13 +21,14 @@ PRIVATE_SUFFIXES = (".localhost", ".internal", ".local", ".lan", ".home", ".home
 
 def is_private_address(addr) -> bool:
     """True when an ipaddress object is loopback, private, link-local,
-    reserved, unspecified or in the CGNAT range. IPv4-mapped IPv6 is unwrapped."""
+    reserved, multicast, unspecified or in the CGNAT range. IPv4-mapped IPv6
+    is unwrapped."""
     if addr.version == 6 and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
     if addr.version == 4 and addr in CGNAT:
         return True
     return (addr.is_private or addr.is_loopback or addr.is_link_local
-            or addr.is_reserved or addr.is_unspecified)
+            or addr.is_reserved or addr.is_multicast or addr.is_unspecified)
 
 
 def is_private_name(host: str) -> bool:
