@@ -674,3 +674,16 @@ def test_delta_without_words_is_what_it_was():
     a = 'Page: P\n\nElements (2 of 2):\n\n[0] button "Add to cart"\n[1] link "Cart"\n' + "[9] link \"x\"\n" * 20
     b = a.replace('button "Add to cart"', 'button "Remove"')
     assert tree_delta(a, b) == tree_delta(a, b, words_before=None, words_after=["anything"])
+
+
+def test_a_quoted_line_with_its_own_text_is_read():
+    """`- 'button "Sort by: Hot"': Hot` (a label with a colon, plus text of
+    its own) was left quoted, so the button was missing from the list."""
+    from fantoma.dom.page_reads import plain_keys
+    from fantoma.dom.accessibility import _parse_aria_line
+    raw = "- 'button \"Sort by: Hot\"': Hot\n- 'textbox \"Note: optional\"': it''s here\n- text: 'a: b'"
+    lines = plain_keys(raw).split("\n")
+    assert lines[0] == '- button "Sort by: Hot": Hot'
+    assert _parse_aria_line(lines[0]) == {"role": "button", "name": "Sort by: Hot"}
+    assert _parse_aria_line(lines[1])["name"] == "Note: optional"
+    assert lines[2] == "- text: 'a: b'"

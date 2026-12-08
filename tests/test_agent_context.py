@@ -1,0 +1,748 @@
+# tests/test_agent_context.py
+"""What the task-running agent is shown and remembers from step to step.
+
+Each test pins one thing a real run failed on (shop and forum trial,
+2026-12-08): paging controls cut from the list, no record of earlier actions,
+facts lost on leaving a page, runs stopped after two scrolls, the real date
+printed under a task that states its own, a question failed because a quoted
+word was not on the final page, https typed on an http site, a look-up refused
+DONE because "order" is also a verb, and a grid labelled with CSS text.
+"""
+import datetime
+import re
+import os
+from unittest.mock import MagicMock, PropertyMock, patch
+
+import pytest
+
+from fantoma.dom.accessibility import (
+    AccessibilityExtractor, format_scroll_hints, is_paging_control, prune_elements,
+)
+from fantoma.navigator import (
+    Navigator, _page_digest, _parse_actions, _requires_state_change,
+    _same_site_scheme, _short_url,
+)
+from fantoma.planner import Subtask
+from fantoma.prompt_parts import note_task, today_line
+from fantoma.state_tracker import StateTracker
+from fantoma.task_spec import TaskSpec, verify_outcome
+
+
+# ── paging controls ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", ["Next", "Previous", "Page 2", "3", "Page Next",
+                                  "Load more", "Next »", "older", "Show more"])
+def test_paging_names_recognised(name):
+    assert is_paging_control({"role": "link", "name": name})
+
+
+@pytest.mark.parametrize("role,name", [
+    ("link", "Next day delivery"), ("link", "Last orders"), ("textbox", "Next"),
+    ("link", "More information about us"), ("link", "12345 Main Street"),
+    ("link", ""),
+])
+def test_other_names_are_not_paging(role, name):
+    assert not is_paging_control({"role": role, "name": name})
+
+
+def test_paging_controls_survive_the_cut():
+    """A 10-row order list with the pager at the bottom: the pager ranked
+    below 20 other controls and the model never learned there was a page 2."""
+    els = [{"role": "link", "name": f"View Order {i}"} for i in range(40)]
+    els += [{"role": "link", "name": "Page 2"}, {"role": "link", "name": "Next"}]
+    kept = prune_elements(els, task="count my orders", max_elements=20)
+    names = [e["name"] for e in kept]
+    assert len(kept) == 20
+    assert "Page 2" in names and "Next" in names
+
+
+def test_cut_unchanged_when_no_paging_controls():
+    els = [{"role": "link", "name": f"Item {i}"} for i in range(40)]
+    assert prune_elements(els, task="", max_elements=20) == els[:20]
+
+
+def test_scroll_hint_does_not_send_the_model_scrolling():
+    above, below = format_scroll_hints(
+        {"pixels_above": 500, "pixels_below": 1600, "pages_above": 0.5, "pages_below": 1.7})
+    assert "1600 pixels below" in below and "500 pixels above" in above
+    assert "scroll" not in below and "scroll" not in above
+
+
+def test_describe_names_the_element_and_its_item():
+    ext = AccessibilityExtractor()
+    with patch.object(ext, "_element", return_value={
+            "role": "button", "name": "Reorder", "_context": "000000170"}):
+        assert ext.describe(3) == 'button "Reorder" (in: 000000170)'
+    with patch.object(ext, "_element", return_value=None), \
+            patch.object(ext, "signature", return_value=("link", "Next")):
+        assert ext.describe(3) == 'link "Next"'
+    with patch.object(ext, "_element", return_value=None), \
+            patch.object(ext, "signature", return_value=None):
+        assert ext.describe(3) == ""
+
+
+# ── small helpers ────────────────────────────────────────────────────────────
+
+def test_note_is_parsed_with_and_without_quotes():
+    assert _parse_actions('NOTE "page 1: 3 complete, $120"') == [
+        ("note", {"text": "page 1: 3 complete, $120"})]
+    assert _parse_actions("NOTE: page 2 has 4 complete\nCLICK [7]") == [
+        ("note", {"text": "page 2 has 4 complete"}), ("click", {"element_id": 7})]
+    assert _parse_actions('NOTE ""\nDONE') == [("done", {})]
+
+
+@pytest.mark.parametrize("text,needs_action", [
+    ("Find my latest order and tell me its total", False),
+    ("What is the newest post in the books forum?", False),
+    ("Read the reply from the manager", False),
+    ("Which filter set is on this page?", False),
+    ("Order the cheapest one", True),
+    ("Open the thread and post a reply", True),
+    ("Go to the product page, then order it", True),
+    ("Please reply to the first comment", True),
+    ("Add the blue shirt to the cart", True),
+])
+def test_noun_uses_do_not_demand_an_action(text, needs_action):
+    assert _requires_state_change(text) is needs_action
+
+
+def test_https_on_an_http_site_keeps_the_sites_scheme():
+    cur = "http://localhost:7770/account"
+    assert _same_site_scheme("https://localhost:7770/orders?p=2", cur) == \
+        "http://localhost:7770/orders?p=2"
+    assert _same_site_scheme("http://localhost:7770/x", cur) == "http://localhost:7770/x"
+    # another host, or another port, is another site: left as written
+    assert _same_site_scheme("https://example.com/x", cur) == "https://example.com/x"
+    assert _same_site_scheme("https://localhost:9999/x", cur) == "https://localhost:9999/x"
+    assert _same_site_scheme("not a url", cur) == "not a url"
+
+
+def test_digest_keeps_words_and_drops_controls():
+    content = ("Page: My Orders\nURL: http://x/y\n\nPage content:\n"
+               "  (h1) My Orders\n  000000170 5/17/23 $365.42 Canceled\n"
+               "  link: View Order\n  button: Reorder\n  Items 1 to 10 of 37 total\n")
+    out = _page_digest(content, 3000)
+    assert "000000170 5/17/23 $365.42 Canceled" in out
+    assert "Items 1 to 10 of 37 total" in out
+    assert "View Order" not in out and "Reorder" not in out and "URL:" not in out
+
+
+def test_digest_is_capped_at_a_line_end_and_says_so():
+    content = "Page content:\n" + "\n".join(f"row {i} " + "x" * 40 for i in range(200))
+    out = _page_digest(content, 500)
+    assert len(out) < 620 and "the page has more text: this is part 1 of" in out
+    assert out.endswith("SCROLL down shows the next part)")
+    assert _page_digest("", 500) == "" and _page_digest(content, 0) == ""
+    assert _page_digest(MagicMock(), 500) == ""
+
+
+def test_short_url():
+    assert _short_url("http://localhost:7770/sales/order/history/?p=2") == \
+        "/sales/order/history/?p=2"
+    assert len(_short_url("http://x/" + "a" * 300)) == 90
+
+
+# ── the task's own date ──────────────────────────────────────────────────────
+
+def test_today_line_is_silent_when_the_task_states_the_date():
+    try:
+        assert note_task("Today is June 12, 2023. How many orders last month?") is True
+        assert today_line() == ""
+        # an explicit date is still formatted
+        assert today_line(datetime.date(2026, 11, 6)) == "Today is Friday 2026-11-06."
+        assert note_task("How many orders did I place last month?") is False
+        assert today_line().startswith("Today is ")
+    finally:
+        note_task("")
+
+
+# ── checking the outcome ─────────────────────────────────────────────────────
+
+def test_a_question_is_not_failed_for_a_word_missing_from_the_last_page():
+    spec = TaskSpec(raw="", action="", target="order_count", confident=True)
+    ok, why = verify_outcome(spec, "http://x/orders", "My Orders\n000000170 Complete")
+    assert ok is True and "cannot be judged" in why
+    spec = TaskSpec(raw="", action="extract", target="amount", confident=True)
+    assert verify_outcome(spec, "http://x/orders", "My Orders")[0] is True
+
+
+def test_a_search_is_still_checked_against_the_last_page():
+    spec = TaskSpec(raw="", action="search", target="blue kettle", confident=True)
+    assert verify_outcome(spec, "http://x/s", "Results for red toaster")[0] is False
+    assert verify_outcome(spec, "http://x/s", "Results for Blue Kettle")[0] is True
+
+
+# ── the step loop ────────────────────────────────────────────────────────────
+
+def _rig(content="Page content:\n  (h1) Orders\n  000000170 5/17/23 $365.42 Canceled\n"):
+    state = {"url": "http://shop.test/orders"}
+    page = MagicMock()
+    type(page).url = PropertyMock(side_effect=lambda: state["url"])
+    page.title.return_value = "Orders"
+    fantoma = MagicMock()
+    fantoma._engine.get_page.return_value = page
+    fantoma._dom.extract.return_value = '[0] link "Page 2"'
+    fantoma._dom.extract_content.return_value = content
+    fantoma._dom.signature.return_value = ("link", "Page 2")
+    fantoma._dom.describe.return_value = 'link "Page 2"'
+    fantoma.config.extraction.agent_max_elements = 60
+    fantoma.config.extraction.agent_page_text = 3000
+    fantoma.click.return_value = {"success": True, "state": {}}
+    fantoma.scroll.return_value = {"success": True, "state": {}}
+
+    def navigate(url=None):
+        state["url"] = url
+        return {"success": True, "state": {"url": url}}
+    fantoma.navigate.side_effect = navigate
+    return fantoma, state
+
+
+def _run(fantoma, replies, subtask=None, max_steps=10, **kw):
+    llm = MagicMock()
+    llm.chat.side_effect = list(replies)
+    nav = Navigator()
+    with patch("fantoma.navigator.aria_snapshot", return_value={}), \
+            patch("fantoma.navigator.aria_diff", return_value=""), \
+            patch("fantoma.navigator.classify_blocker", return_value=None), \
+            patch("fantoma.navigator.page_to_markdown",
+                  return_value={"markdown": "page words", "title": "Orders"}):
+        result = nav.execute(subtask or Subtask("count the complete orders", "find", "done"),
+                             fantoma, llm, StateTracker(), max_steps=max_steps, **kw)
+    prompts = [c.args[0][-1]["content"] for c in llm.chat.call_args_list]
+    return result, prompts
+
+
+def test_step_prompt_carries_the_page_words_and_a_longer_list():
+    fantoma, _ = _rig()
+    _, prompts = _run(fantoma, ["DONE", "answer"])
+    assert "Content:\n(h1) Orders\n000000170 5/17/23 $365.42 Canceled" in prompts[0]
+    kw = fantoma._dom.extract.call_args.kwargs
+    assert kw["max_elements"] == 60 and kw["dom_order"] is True
+
+
+def test_notes_and_actions_are_shown_on_later_steps_and_reach_the_answer():
+    fantoma, _ = _rig()
+    history, notes = [], []
+    _, prompts = _run(
+        fantoma,
+        ['NOTE "page 1: 3 complete, $120.00"\nNAVIGATE http://shop.test/orders?p=2',
+         "DONE", "the answer"],
+        history=history, notes=notes)
+    assert notes == ["page 1: 3 complete, $120.00"]
+    assert len(history) == 1 and history[0].startswith("NAVIGATE http://shop.test/orders?p=2")
+    assert "now on /orders?p=2" in history[0]
+    # first step: nothing to show yet
+    assert "Notes you took" not in prompts[0] and "Actions so far" not in prompts[0]
+    # second step: both, ahead of the page
+    assert "Notes you took:\n- page 1: 3 complete, $120.00" in prompts[1]
+    assert "Actions so far:\n1. NAVIGATE" in prompts[1]
+    assert prompts[1].index("Actions so far") < prompts[1].index("Page (")
+    # the answer is written from the notes as well as the last page
+    assert "page 1: 3 complete, $120.00" in prompts[2]
+
+
+def test_the_same_lists_carry_into_the_next_subtask():
+    fantoma, _ = _rig()
+    history, notes = [], []
+    _run(fantoma, ['NOTE "first fact"\nNAVIGATE http://shop.test/a', "DONE", "x"],
+         history=history, notes=notes)
+    _, prompts = _run(fantoma, ["DONE", "x"], history=history, notes=notes)
+    assert "- first fact" in prompts[0] and "1. NAVIGATE http://shop.test/a" in prompts[0]
+
+
+def test_a_repeated_note_is_not_stored_twice():
+    fantoma, _ = _rig()
+    notes = []
+    _, prompts = _run(fantoma, ['NOTE "same"', 'NOTE "same"', "DONE", "x"], notes=notes)
+    assert notes == ["same"]
+    assert "already saved" in prompts[2]
+
+
+def test_https_typed_on_an_http_site_is_corrected_before_loading():
+    fantoma, state = _rig()
+    _run(fantoma, ["NAVIGATE https://shop.test/orders?p=2", "DONE", "x"])
+    assert state["url"] == "http://shop.test/orders?p=2"
+
+
+def test_first_stall_is_a_warning_and_the_second_a_stop():
+    """Two scrolls on a page that does not grow used to end the run."""
+    fantoma, _ = _rig()
+    result, prompts = _run(
+        fantoma, ["SCROLL down"] * 8 + ["x"], max_steps=10)
+    assert result.status == "stagnant"
+    warned = [i for i, p in enumerate(prompts) if "STUCK: scrolling" in p]
+    assert len(warned) == 1                    # said once
+    assert warned[0] < len(prompts) - 2        # and the run went on after it
+    assert fantoma.scroll.call_count > 2       # past the old two-scroll stop
+
+
+def test_a_note_alone_is_acknowledged_and_a_restated_note_replaces_the_old():
+    fantoma, _ = _rig()
+    notes = []
+    _, prompts = _run(
+        fantoma,
+        ['NOTE "complete orders on this page: 180 $65.32, 166 $17.99, 161 $762.18"',
+         'NOTE "complete orders on page: 180 $65.32, 166 $17.99, 161 $762.18, 157 $185.32"',
+         "DONE", "x"], notes=notes)
+    assert notes == ["complete orders on page: 180 $65.32, 166 $17.99, 161 $762.18, 157 $185.32"]
+    assert "Note saved" in prompts[1] and "already saved" in prompts[2]
+
+
+def test_nothing_but_notes_is_a_stall():
+    fantoma, _ = _rig()
+    replies = [f'NOTE "fact number {i} is {i * 7919}"' for i in range(12)] + ["x"]
+    result, prompts = _run(fantoma, replies, max_steps=12)
+    assert result.status == "stagnant" and len(prompts) < 12
+
+
+def test_the_reply_has_room_for_a_note_and_an_action():
+    fantoma, _ = _rig()
+    llm = MagicMock()
+    llm.chat.side_effect = ["DONE", "x"]
+    with patch("fantoma.navigator.aria_snapshot", return_value={}), \
+            patch("fantoma.navigator.aria_diff", return_value=""), \
+            patch("fantoma.navigator.classify_blocker", return_value=None), \
+            patch("fantoma.navigator.page_to_markdown",
+                  return_value={"markdown": "w", "title": "t"}):
+        Navigator().execute(Subtask("read it", "find", "done"), fantoma, llm,
+                            StateTracker(), max_steps=3)
+    assert llm.chat.call_args_list[0].kwargs["max_tokens"] >= 600
+
+
+def test_the_same_action_onto_new_addresses_is_not_a_loop():
+    t = StateTracker()
+    for i in range(1, 6):
+        t.add(f"http://x/orders?p={i}", f"rows {i}", "click[link:Next]() -> OK")
+    assert t.is_cycling() is False and t.should_stop() == (False, "")
+    t = StateTracker()
+    for i in range(4):
+        t.add("http://x/orders", f"rows {i}", "click[link:Next]() -> OK")
+    assert t.is_cycling() is True
+
+
+# ── row labels, in a real browser ────────────────────────────────────────────
+
+class TestRowLabelIgnoresStyleBlocks:
+    """A picture link holding a <style> block gave every button in the grid
+    the label "(in: .product-image-container-71337 { width: 240px; })", and
+    the click was refused because a person's view of the row has no such text."""
+
+    HTML = """<ol>
+    <li class="item"><a href="/p/1"><span><style>.pic-1 { width: 240px; }</style>
+      <img src="data:," alt=""></span></a>
+      <strong class="product-name"><a href="/p/1">Laundry Pacs, 81 Count</a></strong>
+      <button>Add to Wish List</button></li>
+    <li class="item"><a href="/p/2"><span><style>.pic-2 { width: 240px; }</style>
+      <img src="data:," alt=""></span></a>
+      <strong class="product-name"><a href="/p/2">Orchid Candle</a></strong>
+      <button>Add to Wish List</button></li>
+    </ol>"""
+
+    def test_label_is_the_product_name(self):
+        from fantoma.dom.refs import _CONTEXT_JS
+        from fantoma.dom.rows import ROW_LABELS_JS
+        sync_api = pytest.importorskip("playwright.sync_api")
+        exe = os.environ.get("FANTOMA_TEST_CHROMIUM") or "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+        pw = browser = None
+        try:
+            pw = sync_api.sync_playwright().start()
+            browser = pw.chromium.launch(**({"executable_path": exe} if os.path.exists(exe) else {}))
+        except Exception as e:
+            if pw:
+                pw.stop()
+            pytest.skip(f"no Chromium: {e}")
+        try:
+            page = browser.new_page()
+            page.set_content(self.HTML)
+            buttons = page.get_by_role("button", name="Add to Wish List", exact=True)
+            labels = buttons.evaluate_all(ROW_LABELS_JS)
+            assert labels == ["Laundry Pacs, 81 Count", "Orchid Candle"]
+            # and the label is found again in the row when the number is used
+            assert buttons.nth(0).evaluate(_CONTEXT_JS, labels[0]) is True
+            assert buttons.nth(1).evaluate(_CONTEXT_JS, labels[0]) is False
+        finally:
+            browser.close()
+            pw.stop()
+
+
+# ── Quote marks inside a name ────────────────────────────────
+
+def test_a_name_with_quote_marks_is_read_whole():
+    from fantoma.dom.accessibility import _parse_aria_line
+    got = _parse_aria_line('- heading "Project seeks donations: \\"The need is great\\"" [level=1]')
+    assert got["name"] == 'Project seeks donations: "The need is great"'
+    assert got["level"] == "1"
+    got = _parse_aria_line('- link "He said \\"hi\\" to C:\\\\temp":')
+    assert got == {"role": "link", "name": 'He said "hi" to C:\\temp'}
+
+
+def test_a_field_named_with_quote_marks_keeps_its_value():
+    from fantoma.dom.accessibility import _parse_aria_line
+    got = _parse_aria_line('- textbox "The \\"big\\" box": a "q" b')
+    assert got["name"] == 'The "big" box'
+    assert got["value"] == 'a "q" b'
+
+
+def test_plain_names_are_untouched():
+    from fantoma.dom.page_reads import plain_name
+    assert plain_name("Add to cart") == "Add to cart"
+    assert plain_name("") == ""
+    assert plain_name(None) == ""
+    assert plain_name('bad \\q escape') == "bad q escape"
+
+
+def test_change_report_reads_a_quoted_name_whole():
+    from fantoma.dom import aria_diff
+    parse = next(getattr(aria_diff, n) for n in dir(aria_diff)
+                 if n.startswith("_parse") and callable(getattr(aria_diff, n)))
+    got = parse('- button "Say \\"yes\\" now" [disabled]')
+    assert 'Say "yes" now' in str(got)
+
+
+# ── Link targets the snapshot writes in quotes ───────────────
+
+@pytest.mark.parametrize("raw, want", [
+    ('"#"', "#"), ('"#top"', "#top"), ('"?page=2"', "?page=2"),
+    ("/a b", "/a b"), ('"/a: b"', "/a: b"), ('" /lead"', " /lead"),
+    ("javascript:void(0)", "javascript:void(0)"), ("/plain", "/plain"),
+    ("'it''s'", "it's"), ('/say "x"', '/say "x"'), ("", ""),
+])
+def test_link_target_is_stored_as_the_page_has_it(raw, want):
+    from fantoma.dom.accessibility import _plain_url
+    assert _plain_url(raw) == want
+
+
+def test_a_script_link_can_be_clicked_after_it_is_listed():
+    """href="#" and href="?page=2" links were refused as gone: the stored
+    target kept the snapshot's quote marks and never equalled the live one."""
+    import os
+    from playwright.sync_api import sync_playwright
+    from fantoma.dom.accessibility import AccessibilityExtractor
+    exe = os.environ.get("FANTOMA_TEST_CHROMIUM") or "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(**({"executable_path": exe} if os.path.exists(exe) else {}))
+        except Exception as e:
+            pytest.skip(f"no Chromium to launch: {e}")
+        try:
+            page = browser.new_page()
+            page.set_content(
+                '<a href="#" onclick="document.title=\'reordered\';return false">Reorder</a> '
+                '<a href="?page=2">Next</a> <a href="/my list">My list</a>')
+            dom = AccessibilityExtractor()
+            out = dom.extract(page)
+            for name in ("Reorder", "Next", "My list"):
+                num = int(re.search(r'\[(\d+)\] link "%s"' % name, out).group(1))
+                assert dom.get_element_by_index(page, num) is not None, name
+            num = int(re.search(r'\[(\d+)\] link "Reorder"', out).group(1))
+            dom.get_element_by_index(page, num).click()
+            assert page.title() == "reordered"
+        finally:
+            browser.close()
+
+
+# ── Look-alikes do not crowd out the fields ──────────────────
+
+def _thread_page(replies=125):
+    els = [{"role": "link", "name": "Reply", "_context": f"user{i} wrote"} for i in range(replies)]
+    els += [{"role": "textbox", "name": "Comment"}, {"role": "button", "name": "Post"},
+            {"role": "link", "name": "Nested"}, {"role": "combobox", "name": "Sort by"}]
+    return els
+
+
+def test_look_alikes_do_not_push_the_other_controls_off_the_list():
+    kept = prune_elements(_thread_page(), task="Reply to the manager with thanks", max_elements=40)
+    assert len(kept) == 40
+    names = {e["name"] for e in kept}
+    assert {"Comment", "Post", "Nested", "Sort by"} <= names
+    # The slots nothing else wants still go to the look-alikes.
+    assert sum(1 for e in kept if e["name"] == "Reply") == 36
+
+
+def test_one_set_of_look_alikes_takes_half_the_list_when_there_is_more_to_show():
+    els = _thread_page() + [{"role": "link", "name": f"Other {i}"} for i in range(40)]
+    kept = prune_elements(els, task="Reply to the manager with thanks", max_elements=40)
+    assert sum(1 for e in kept if e["name"] == "Reply") == 20
+
+
+def test_the_first_look_alikes_are_the_ones_kept():
+    kept = prune_elements(_thread_page(), task="Reply to the manager", max_elements=40)
+    shown = [e["_context"] for e in kept if e["name"] == "Reply"]
+    assert shown[:3] == ["user0 wrote", "user1 wrote", "user2 wrote"]
+
+
+def test_fields_below_the_cut_are_kept():
+    els = [{"role": "link", "name": f"reply topic {i}"} for i in range(50)]
+    els += [{"role": "textbox", "name": "Bio"}, {"role": "spinbutton", "name": "Qty"}]
+    kept = prune_elements(els, task="reply topic", max_elements=20)
+    assert len(kept) == 20
+    assert {"Bio", "Qty"} <= {e["name"] for e in kept}
+
+
+def test_a_short_page_is_not_touched():
+    els = _thread_page(replies=12)
+    assert len(prune_elements(els, task="Reply", max_elements=40)) == len(els)
+
+
+# ── Back to a list between its items is not a loop ───────────
+
+def _run_script(replies, max_steps=12):
+    from fantoma.navigator import Navigator
+    nav = Navigator()
+    state = {"url": "https://site.com/list"}
+    page = MagicMock()
+    type(page).url = PropertyMock(side_effect=lambda: state["url"])
+    page.title.return_value = "T"
+    page.inner_text.side_effect = lambda *a, **k: "body of " + state["url"]
+    fantoma = MagicMock()
+    fantoma._engine.get_page.return_value = page
+    fantoma._dom.extract.side_effect = lambda *a, **k: "[0] link 'x' " + state["url"]
+    fantoma._dom.extract_content.side_effect = lambda *a, **k: "content " + state["url"]
+    fantoma._dom.signature.return_value = None
+
+    def navigate(url=None):
+        state["url"] = url
+        return {"success": True, "state": {"url": url}}
+    fantoma.navigate.side_effect = navigate
+    llm = MagicMock()
+    queue = list(replies)
+    llm.chat.side_effect = lambda *a, **k: queue.pop(0) if queue else "DONE"
+    with patch("fantoma.navigator.aria_snapshot", return_value={}):
+        with patch("fantoma.navigator.aria_diff", return_value=""):
+            with patch("fantoma.navigator.classify_blocker", return_value=None):
+                result = nav.execute(Subtask("check each item", "find", "done"), fantoma,
+                                     llm, StateTracker(), max_steps=max_steps)
+    return result, fantoma
+
+
+def test_going_back_to_a_list_between_items_is_allowed():
+    result, fantoma = _run_script([
+        "NAVIGATE https://site.com/item/1",
+        "NAVIGATE https://site.com/list",
+        "NAVIGATE https://site.com/item/2",
+        "NAVIGATE https://site.com/list",
+        "NAVIGATE https://site.com/item/3",
+        "NAVIGATE https://site.com/list",
+        "DONE",
+        "the answer",
+    ])
+    assert result.failure_reason != "navigation_loop"
+    assert fantoma.navigate.call_count == 6
+
+
+def test_going_back_after_a_new_note_is_allowed():
+    result, fantoma = _run_script([
+        "NAVIGATE https://site.com/item/1",
+        "NAVIGATE https://site.com/list",
+        "NAVIGATE https://site.com/item/1",
+        "NOTE item 1 costs 5 pounds",
+        "NAVIGATE https://site.com/list",
+        "DONE",
+        "the answer",
+    ])
+    assert result.failure_reason != "navigation_loop"
+
+
+def test_bouncing_with_nothing_new_still_stops():
+    result, fantoma = _run_script([
+        "NAVIGATE https://site.com/item/1",
+        "NAVIGATE https://site.com/list",
+        "NAVIGATE https://site.com/item/1",
+        "NAVIGATE https://site.com/list",
+        "the answer",
+    ])
+    assert result.failure_reason == "navigation_loop"
+    assert fantoma.navigate.call_count == 3
+
+
+# ── Icon buttons named by their title ────────────────────────
+
+def test_an_icon_button_named_by_title_can_be_clicked_in_its_row():
+    """A forum's vote arrows have no text, only title="Upvote". The check
+    that a number still points at the same row read both arrows as unnamed
+    twins and refused every one of them as gone."""
+    from playwright.sync_api import sync_playwright
+    from fantoma.dom.accessibility import AccessibilityExtractor
+    exe = os.environ.get("FANTOMA_TEST_CHROMIUM") or "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+    row = ('<article><div class="row"><h1><a href="/p/{n}">{t}</a></h1>'
+           '<form class="vote"><button type="button" title="Upvote" value="1" '
+           'onclick="document.title=\'up {n}\'"><svg width="8" height="8"></svg></button>'
+           '<span>0</span><button type="button" title="Downvote" value="-1" '
+           'onclick="document.title=\'down {n}\'"><svg width="8" height="8"></svg></button>'
+           '</form></div></article>')
+    html = "".join(row.format(n=n, t=t) for n, t in
+                   ((1, "Adults reading aloud"), (2, "Ads in audiobooks"), (3, "Book lover or not")))
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(**({"executable_path": exe} if os.path.exists(exe) else {}))
+        except Exception as e:
+            pytest.skip(f"no Chromium to launch: {e}")
+        try:
+            page = browser.new_page()
+            page.set_content(html)
+            dom = AccessibilityExtractor()
+            out = dom.extract(page)
+            m = re.search(r'\[(\d+)\] button "Upvote" \(in: Ads in audiobooks\)', out)
+            assert m, out
+            el = dom.get_element_by_index(page, int(m.group(1)))
+            assert el is not None
+            el.click()
+            assert page.title() == "up 2"
+            m = re.search(r'\[(\d+)\] button "Downvote" \(in: Book lover or not\)', out)
+            dom.get_element_by_index(page, int(m.group(1))).click()
+            assert page.title() == "down 3"
+        finally:
+            browser.close()
+
+
+# ── Long pages are read a part at a time ─────────────────────
+
+def _long_content(rows=400):
+    return "Page content:\n" + "\n".join(f"comment {i} by user{i} score {i % 7 - 3}" for i in range(rows))
+
+
+def test_the_parts_hold_every_line_once():
+    from fantoma.navigator import _digest_parts
+    content = _long_content()
+    parts = _digest_parts(content, 1000)
+    assert len(parts) > 3
+    assert "\n".join(parts).split("\n") == [f"comment {i} by user{i} score {i % 7 - 3}" for i in range(400)]
+    assert len(parts[0]) <= 1000 and all(len(p) <= 3000 for p in parts[1:])
+
+
+def test_a_later_part_says_where_it_sits():
+    content = _long_content()
+    second = _page_digest(content, 1000, 1)
+    assert second.startswith("(part 2 of ")
+    assert "comment 0 by" not in second
+    last = _page_digest(content, 1000, 99)
+    assert last.endswith("(end of the page text)") and "comment 399 by" in last
+
+
+def test_one_line_longer_than_a_part_is_not_lost():
+    from fantoma.navigator import _digest_parts
+    parts = _digest_parts("Page content:\nintro\n" + "y" * 5000 + "\nthe end", 500)
+    assert "".join(parts).count("y") == 5000 and parts[-1].endswith("the end")
+
+
+def test_scroll_moves_through_the_page_text():
+    from fantoma.navigator import Navigator
+    nav = Navigator()
+    page = MagicMock()
+    type(page).url = PropertyMock(return_value="https://site.com/thread")
+    page.title.return_value = "T"
+    fantoma = MagicMock()
+    fantoma.config.extraction.agent_max_elements = 60
+    fantoma.config.extraction.agent_page_text = 1000
+    fantoma._engine.get_page.return_value = page
+    fantoma._dom.extract.return_value = "[0] link 'x'"
+    fantoma._dom.extract_content.return_value = _long_content()
+    fantoma._dom.signature.return_value = None
+    fantoma.scroll.return_value = {"success": True}
+    seen = []
+    queue = ["SCROLL down", "SCROLL down", "SCROLL up", "DONE"]
+
+    def chat(messages, **k):
+        seen.append(messages[-1]["content"])
+        return queue.pop(0) if queue else "DONE"
+    llm = MagicMock()
+    llm.chat.side_effect = chat
+    with patch("fantoma.navigator.aria_snapshot", return_value={}):
+        with patch("fantoma.navigator.aria_diff", return_value=""):
+            with patch("fantoma.navigator.classify_blocker", return_value=None):
+                result = nav.execute(Subtask("count the comments below zero", "find", "done"),
+                                     fantoma, llm, StateTracker(), max_steps=8)
+    assert "this is part 1 of" in seen[0] and "comment 0 by" in seen[0]
+    assert "(part 2 of " in seen[1] and "comment 0 by" not in seen[1]
+    assert "(part 3 of " in seen[2]
+    assert "(part 2 of " in seen[3]
+    assert result.failure_reason != "scroll_limit"
+
+
+# ── Sorting controls and what a click brings up stay on the list ──
+
+def _forum_list(posts=40):
+    els = []
+    for i in range(posts):
+        els += [{"role": "link", "name": f"Post number {i} about books"},
+                {"role": "button", "name": "Upvote", "_context": f"Post number {i} about books"},
+                {"role": "button", "name": "Downvote", "_context": f"Post number {i} about books"}]
+    els.append({"role": "button", "name": "Sort by: Hot"})
+    return els
+
+
+def test_a_sort_control_is_kept_on_a_crowded_page():
+    from fantoma.dom.accessibility import is_view_control
+    kept = prune_elements(_forum_list(), task="Upvote the newest post in books forum", max_elements=30)
+    assert len(kept) == 30
+    assert "Sort by: Hot" in {e["name"] for e in kept}
+    assert is_view_control({"role": "combobox", "name": "Order by price"})
+    assert is_view_control({"role": "button", "name": "Filter"})
+    assert not is_view_control({"role": "link", "name": "View Order"})
+    assert not is_view_control({"role": "link", "name": "Order # 000000170"})
+    assert not is_view_control({"role": "textbox", "name": "Sort by"})
+
+
+def test_what_the_last_action_brought_up_is_kept():
+    els = _forum_list()
+    menu = [{"role": "link", "name": n, "_fresh": True} for n in ("New", "Active", "Top")]
+    kept = prune_elements(els + menu, task="Upvote the newest post in books forum", max_elements=30)
+    assert len(kept) == 30
+    assert {"New", "Active", "Top", "Sort by: Hot"} <= {e["name"] for e in kept}
+
+
+def test_a_reserved_control_just_above_the_cut_is_not_pushed_out():
+    """Reserved controls from below the cut used to take the place of the last
+    ones above it, whatever those were."""
+    els = [{"role": "link", "name": f"plain {i}"} for i in range(18)]
+    els += [{"role": "link", "name": "New", "_fresh": True},       # ranks 19th of 20 shown
+            {"role": "link", "name": "plain 19"}]
+    els += [{"role": "link", "name": f"more {i}"} for i in range(10)]
+    els += [{"role": "link", "name": n, "_fresh": True} for n in ("Active", "Top")]
+    kept = prune_elements(els, task="", max_elements=20)
+    assert len(kept) == 20
+    assert {"New", "Active", "Top"} <= {e["name"] for e in kept}
+
+
+def test_a_menu_opened_by_a_click_is_listed_on_the_next_step():
+    """Real page: 60 posts with vote buttons and a sort button whose choices
+    only exist once it is pressed."""
+    from playwright.sync_api import sync_playwright
+    from fantoma.dom.accessibility import AccessibilityExtractor
+    exe = os.environ.get("FANTOMA_TEST_CHROMIUM") or "/opt/pw-browsers/chromium-1194/chrome-linux/chrome"
+    posts = "".join(
+        f'<article><h2><a href="/p/{i}">Post number {i} about books</a></h2>'
+        f'<button title="Upvote">+</button><button title="Downvote">-</button></article>'
+        for i in range(60))
+    html = ('<button aria-label="Sort by: Hot" aria-haspopup="true" onclick="'
+            "document.getElementById('m').hidden=false\">Hot</button>"
+            '<ul id="m" hidden><li><a href="/hot">Hot</a></li><li><a href="/new">New</a></li>'
+            '<li><a href="/top">Top</a></li></ul>' + posts)
+    task = "Upvote the newest post in books forum"
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(**({"executable_path": exe} if os.path.exists(exe) else {}))
+        except Exception as e:
+            pytest.skip(f"no Chromium to launch: {e}")
+        try:
+            page = browser.new_page()
+            page.set_content(html)
+            dom = AccessibilityExtractor()
+            dom.begin_step(page, turn=True)
+            out = dom.extract(page, task=task, max_elements=30)
+            m = re.search(r'\[(\d+)\] button "Sort by: Hot"', out)
+            assert m, out
+            assert 'link "New"' not in out
+            dom.invalidate()
+            dom.get_element_by_index(page, int(m.group(1))).click()
+            dom.invalidate()
+            dom.extract(page, task=task, max_elements=10)       # a read the action makes itself
+            dom.begin_step(page, turn=True)
+            out = dom.extract(page, task=task, max_elements=30)
+            assert 'link "New"' in out and 'link "Top"' in out, out
+            # A step later they are no longer news, and rank like the rest.
+            dom.invalidate()
+            dom.begin_step(page, turn=True)
+            assert dom._seen_before[2] >= {("link", "New")}
+        finally:
+            browser.close()

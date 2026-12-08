@@ -20,6 +20,7 @@ Three jobs, kept together because they share one set of counters:
 
 import logging
 import os
+import json
 import re
 import signal
 import threading
@@ -126,7 +127,32 @@ def safe_evaluate_all(locator, js: str, label: str = "evaluate"):
 # The snapshot is YAML. A node whose name holds ": " (or starts with a YAML
 # special character) is written as a single-quoted key, with any quote inside
 # doubled:   - 'link "Sapiens: A Brief History of Humankind"':
-_QUOTED_KEY = re.compile(r"^(\s*- )'((?:[^']|'')*)'(:?)\s*$")
+# The key can be followed by the node's own text on the same line
+# (`- 'button "Sort by: Hot"': Hot`); such a line was still dropped until
+# 2026-12-08.
+_QUOTED_KEY = re.compile(r"^(\s*- )'((?:[^']|'')*)'((?::(?:\s.*)?)?)\s*$")
+
+
+# A name in the snapshot is written like a JSON string: a quote mark inside it
+# is \" and a backslash is \\. QNAME matches the whole quoted name, and
+# plain_name() gives back the text as the page has it.
+QNAME = r'"((?:[^"\\]|\\.)*)"'
+
+
+def plain_name(name: str) -> str:
+    """Undo the escaping of a quoted name (`He said \\"hi\\"` -> `He said "hi"`).
+
+    Readers used to match `"[^"]*"`, which stopped at the first quote mark
+    inside the name. A link or heading with a quotation in it (a news
+    headline, a forum post title) was listed cut short with a stray
+    backslash, and the cut name matched nothing on the page when clicked.
+    """
+    if not name or "\\" not in name:
+        return name or ""
+    try:
+        return json.loads('"' + name + '"')
+    except ValueError:
+        return re.sub(r'\\(.)', r'\1', name)
 
 
 def plain_keys(text: str) -> str:

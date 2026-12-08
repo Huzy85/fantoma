@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+Found by running the agent (`Agent.run`) with a local model on the WebArena-Verified shop and forum sites and reading each failed run step by step.
+
+### Fixed
+- A link, button or heading with a quote mark in its name was listed cut short at the quote and could not be clicked.
+- A link whose address starts with `#` or `?` kept the snapshot's quote marks in its address, so same-page and query links were judged wrongly.
+- A control whose label holds ": " and which also has text of its own (`aria-label="Sort by: Hot"` around the word "Hot") was missing from the page list. 0.14.0 fixed the plain case only.
+- Icon buttons named only by `title` (a forum's vote arrows) were refused as "gone": the check that a number still points at the same row read them as unnamed twins.
+- Row labels no longer pick up the text of a `<style>` block, and rows are found on pages with up to 400 look-alike controls (was 80).
+- On a page with more controls than the list holds, the controls kept whatever their rank (paging, fields to type in) were put at the end of the list and a later cut could drop them again. They are now chosen by rank over the whole page and survive every cut.
+
+### Changed
+- **The agent keeps notes.** A `NOTE` action stores a finding; notes and the list of actions taken are shown at every later step and passed to the planner phase and the final answer. A run no longer forgets what it read two pages ago.
+- **Long pages are read in parts.** The page text used to stop after the first 3,000 characters whatever the model did. It now comes in parts, says which part is shown, and `SCROLL` moves to the next or previous one.
+- The agent is shown up to 60 controls in page order and 3,000 characters of page text per step (`agent_max_elements`, `agent_page_text`), and one set of look-alike controls can take at most half of it while other controls are waiting.
+- Sorting and filtering controls ("Sort by", "Filter") are always listed, and so is anything the last action brought up (an opened menu, a dialog), up to 12 controls.
+- The loop guards are less eager: paging through a list is not a cycle, going back to a list between its items is not a loop while something new is seen or noted, and the run is warned once before it is stopped.
+- A task that names its own date ("orders from Feb 2023") is no longer told today's date as if it mattered.
+- A read-only task with no outcome check falls back to the model's answer, not to failure.
+
 ## 0.14.0 — 2026-12-08
 
 ### Security

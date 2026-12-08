@@ -238,8 +238,11 @@ _CONTEXT_JS = """(el, ctx) => {
   const after = run(el.nextSibling, 1), before = run(el.previousSibling, -1);
   if (after.length > 1 && want.startsWith(after)) return true;
   if (before.length > 1 && want.endsWith(before)) return true;
-  const twin = n => n !== el && n.tagName === el.tagName
-    && fold(n.getAttribute('aria-label') || n.innerText) === fold(el.getAttribute('aria-label') || el.innerText);
+  // An icon button takes its name from `title` and has no text of its own.
+  // Without it an "Upvote" and the "Downvote" beside it both read as "" and
+  // counted as twins, so the row stopped at the pair and held no label.
+  const own = n => fold(n.getAttribute('aria-label') || n.innerText || n.getAttribute('title') || n.value || '');
+  const twin = n => n !== el && n.tagName === el.tagName && own(n) === own(el);
   let row = el.parentElement;
   for (let i = 0; row && i < 8; i++) {
     const up = row.parentElement;

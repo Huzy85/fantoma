@@ -7,13 +7,14 @@ required to support it (WCAG 2.1, ADA, Equality Act 2010).
 Screen readers interact with pages this way — Fantoma does the same.
 """
 
+import json
 import logging
 import re
 from typing import Optional, Any
 
 log = logging.getLogger("fantoma.accessibility")
 
-from fantoma.dom.page_reads import PageSnapshot, read_aria, safe_evaluate
+from fantoma.dom.page_reads import QNAME, PageSnapshot, plain_name, read_aria, safe_evaluate
 from fantoma.dom.rows import annotate_rows
 from fantoma.dom.refs import (AMBIGUOUS, GONE, SWAPPED, RefRegistry,
                               ambiguous_message, gone_message, page_key,
@@ -190,14 +191,63 @@ def format_scroll_hints(info: dict | None) -> tuple[str, str]:
     if info["pixels_above"] <= THRESHOLD:
         above = "[Top of page]"
     else:
-        above = f"... {info['pixels_above']} pixels above ({info['pages_above']} pages) - scroll up for more ..."
+        above = (f"... {info['pixels_above']} pixels above ({info['pages_above']} pages), "
+                 f"already in this list ...")
 
     if info["pixels_below"] <= THRESHOLD:
         below = "[End of page]"
     else:
-        below = f"... {info['pixels_below']} pixels below ({info['pages_below']} pages) - scroll down for more ..."
+        # The list is read from the whole page, not the visible part, so
+        # "scroll down for more" sent models scrolling a page that had
+        # nothing more to give until the stale-scroll stop ended the run.
+        below = (f"... {info['pixels_below']} pixels below ({info['pages_below']} pages), "
+                 f"already in this list ...")
 
     return above, below
+
+
+# Controls that move through a list that continues on another page. A list
+# cut to the top N by relevance dropped these first ("next" and "previous"
+# count as navigation noise), so a model reading page 1 of 4 was never shown
+# that pages 2 to 4 existed (measured 2026-12-08 on a shop's order history:
+# 7 of 10 rows listed, no pager, the model stopped and reported a part count).
+_PAGING_NAME = re.compile(
+    r"^(?:page\s+)?(?:next|previous|prev|older|newer|first|last|more|"
+    r"load more|show more|see more|view more|more results|\d{1,4}|[«»‹›]+)"
+    r"(?:\s+page)?(?:\s*[«»‹›→←]+)?$", re.IGNORECASE)
+_PAGING_RESERVE = 6   # most paging controls kept when the list overflows
+# Fields a person types or picks a value in. A page has few of them and a
+# task that enters anything needs them, so up to this many are always listed.
+_FIELD_ROLES = {"textbox", "searchbox", "combobox", "spinbutton"}
+_FIELD_RESERVE = 8
+# Controls that change which rows a list shows or their order ("Sort by: Hot",
+# "Filter", "Order by price"). A page has one or two and they name no word of
+# the task, so on a forum page with 154 controls the sort button was cut and
+# "the newest post" could not be reached (measured 2026-12-08).
+_VIEW_NAME = re.compile(
+    r"^(?:sort|sorted|sorting|filter|filters)\b|\b(?:sort|order|filter|group)(?:ed)? by\b",
+    re.IGNORECASE)
+_VIEW_ROLES = {"button", "link", "combobox", "listbox", "menuitem", "tab"}
+_VIEW_RESERVE = 3
+# Controls that were not on the page at the read before the last action: the
+# menu a button opened, the dialog a link raised. They are the page's answer
+# to that action, so they are always listed. More than this many new at once
+# is a redrawn page, not an answer, and is ranked as usual.
+_FRESH_MAX = 12
+
+
+def is_view_control(el: dict) -> bool:
+    """True for a control that sorts or filters a list."""
+    if el.get("role") not in _VIEW_ROLES:
+        return False
+    return bool(_VIEW_NAME.search((el.get("name") or "").strip()))
+
+
+def is_paging_control(el: dict) -> bool:
+    """True for a link or button that pages through a list (Next, Page 2)."""
+    if el.get("role") not in ("link", "button"):
+        return False
+    return bool(_PAGING_NAME.match((el.get("name") or "").strip()))
 
 
 def prune_elements(elements: list[dict], task: str = "", max_elements: int = 20,
@@ -258,7 +308,8 @@ def prune_elements(elements: list[dict], task: str = "", max_elements: int = 20,
         if role in ("checkbox", "radio"):
             score += 1
 
-        if _is_nav_noise(name_lower):
+        paging = is_paging_control(el)
+        if _is_nav_noise(name_lower) and not paging:
             score -= 2
 
         matched = any(kw in name_lower or (context_lower and kw in context_lower)
@@ -273,7 +324,50 @@ def prune_elements(elements: list[dict], task: str = "", max_elements: int = 20,
         scored.append((score, el))
 
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [el for _, el in scored[:max_elements]]
+    if len(scored) > max_elements:
+        # One set of look-alikes may fill half the list and no more. A thread
+        # with 125 comments has 125 "Reply" links, and a task with the word
+        # "reply" in it ranked every one of them above the comment box and
+        # the Post button, which then fell off the list.
+        share = max(10, max_elements // 2)
+        taken: dict[tuple, int] = {}
+        front, back = [], []
+        for item in scored:
+            key = (item[1].get("role", ""), item[1].get("name", ""))
+            taken[key] = taken.get(key, 0) + 1
+            (front if taken[key] <= share else back).append(item)
+        scored = front + back
+    kept = scored[:max_elements]
+    if len(scored) > max_elements:
+        # Controls kept whatever their rank, a few of each kind, taken in rank
+        # order from the whole page: paging (without it the rest of a list
+        # cannot be reached), fields (without them nothing can be entered),
+        # what the last action brought up, and sorting. They used to be picked
+        # only from below the cut and put in place of the last ones above it,
+        # which threw out a reserved control that had ranked just above the
+        # line (the "New" choice of a sort menu, 2026-12-08).
+        must: dict[int, tuple] = {}
+
+        def reserve(pred, most):
+            for x in [x for x in scored if pred(x[1])][:most]:
+                must.setdefault(id(x[1]), x)
+
+        reserve(is_paging_control, _PAGING_RESERVE)
+        reserve(lambda e: e.get("role") in _FIELD_ROLES and not is_paging_control(e),
+                _FIELD_RESERVE)
+        reserve(lambda e: e.get("_fresh"), _FRESH_MAX)
+        reserve(is_view_control, _VIEW_RESERVE)
+        if must and max_elements > len(must):
+            room = max_elements - len(must)
+            chosen = set(must)
+            for x in scored:
+                if not room:
+                    break
+                if id(x[1]) not in chosen:
+                    chosen.add(id(x[1]))
+                    room -= 1
+            kept = [x for x in scored if id(x[1]) in chosen]
+    return [el for _, el in kept]
 
 
 # How far back to look for a label when a control's name is ambiguous. Short
@@ -450,6 +544,29 @@ _VALUE_ROLES = {"textbox", "searchbox", "spinbutton", "combobox"}
 _SECRET_NAME = re.compile(r"pass(word|code|phrase)?|pin\b|secret|otp|one[- ]time", re.I)
 
 
+def _plain_url(raw: str) -> str:
+    """A link target as the page has it, from the snapshot's `/url:` line.
+
+    The snapshot is YAML, so a target that starts with `#`, `?`, `&`, `%` or
+    another YAML special character, or holds `: ` or ` #`, is written in
+    double quotes: `/url: "#"`, `/url: "?page=2"`. The quotes were kept as
+    part of the target. A click compares the stored target with the live
+    `href`, and `"#"` never equals `#`, so every such link was refused as
+    "gone": script-driven links (`href="#"`), same-page anchors and
+    query-only links such as "?page=2" or "?sort=new". A target with a space
+    in it was also cut at the space.
+    """
+    raw = (raw or "").strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return raw[1:-1]
+    if len(raw) >= 2 and raw[0] == raw[-1] == "'":
+        return raw[1:-1].replace("''", "'")
+    return raw
+
+
 def _parse_aria_line(line: str) -> dict | None:
     """Parse one line of ARIA snapshot into a structured dict.
 
@@ -464,9 +581,9 @@ def _parse_aria_line(line: str) -> dict | None:
         return None
 
     # Match: role "name" [attributes]...
-    match = re.match(r'(\w+)\s*"([^"]*)"(.*)$', line)
+    match = re.match(r'(\w+)\s*' + QNAME + r'(.*)$', line)
     if match:
-        result = {"role": match.group(1), "name": match.group(2)}
+        result = {"role": match.group(1), "name": plain_name(match.group(2))}
         rest = match.group(3)
         _apply_aria_attrs(result, _attr_groups(rest))
         # A labelled field that holds text reads `textbox "Username": bob`.
@@ -542,7 +659,7 @@ def _apply_aria_attrs(result: dict, attrs_str: str) -> None:
             result[attr] = True
 
 
-def extract_aria(page, max_elements: int = None, max_headings: int = None, task: str = "", previous_elements: list = None, mode: str = "navigate", _shown_out: list = None, element_filter=None, snapshot: "PageSnapshot | None" = None, refs=None, row_labels: bool = True, dom_order: bool = False) -> str:
+def extract_aria(page, max_elements: int = None, max_headings: int = None, task: str = "", previous_elements: list = None, mode: str = "navigate", _shown_out: list = None, element_filter=None, snapshot: "PageSnapshot | None" = None, refs=None, row_labels: bool = True, dom_order: bool = False, known_before: set = None, _all_out: set = None) -> str:
     """Extract page content via ARIA accessibility tree.
 
     Returns a numbered element map similar to DOMExtractor but using
@@ -616,11 +733,11 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
 
         # Detect landmark roles from the raw line BEFORE _parse_aria_line
         # Format: "- navigation "Main nav":" or "- form "Login":" (colon = has children)
-        landmark_match = re.match(r'^-\s+(\w+)(?:\s+"([^"]*)")?', stripped)
+        landmark_match = re.match(r'^-\s+(\w+)(?:\s+' + QNAME + r')?', stripped)
         if landmark_match:
             lm_role = landmark_match.group(1)
             if lm_role in LANDMARK_ROLES:
-                lm_name = landmark_match.group(2) or ""
+                lm_name = plain_name(landmark_match.group(2))
                 current_landmark = f"{lm_role}: {lm_name}" if lm_name else lm_role
                 landmark_indent = indent
                 continue  # Don't parse this line as an interactive element
@@ -631,10 +748,10 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
         # A link's destination arrives as a child line. It is the one signal
         # that tells a "Fork me on GitHub" ribbon (another site) apart from a
         # link the task is about, so keep it on the link it belongs to.
-        url_match = re.match(r'^-\s+/url:\s*(\S+)', stripped)
+        url_match = re.match(r'^-\s+/url:\s*(.*?)\s*$', stripped)
         if url_match:
             if interactive and interactive[-1]["role"] == "link" and "_url" not in interactive[-1]:
-                interactive[-1]["_url"] = url_match.group(1)
+                interactive[-1]["_url"] = _plain_url(url_match.group(1))
             continue
 
         parsed = _parse_aria_line(line)
@@ -792,6 +909,16 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
         for el in interactive:
             el["_same"] = seen_sig[(el.get("role", ""), el.get("name", ""))]
 
+        sigs = {(el.get("role", ""), el.get("name", "")) for el in interactive}
+        if _all_out is not None:
+            _all_out.update(sigs)
+        if known_before:
+            fresh = [el for el in interactive
+                     if (el.get("role", ""), el.get("name", "")) not in known_before]
+            if 0 < len(fresh) <= _FRESH_MAX:
+                for el in fresh:
+                    el["_fresh"] = True
+
         # A little headroom so the filter below can drop a few and still
         # leave a full list.
         _pool = _max_el + 5 if element_filter else _max_el
@@ -801,6 +928,11 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
             shown = interactive[:_pool]
         if element_filter:
             shown = element_filter(shown)
+            if len(shown) > _max_el:
+                # Cut by rank again, not from the tail: the tail is where the
+                # controls kept on purpose sit (paging, fields, sorting), and
+                # a plain slice dropped exactly those.
+                shown = prune_elements(shown, task, _max_el, page_url=url)
         shown = shown[:_max_el]
         # After the ordinals, so a label is given to the right look-alike.
         # It replaces the guess from the link above where the row has one. After
@@ -1012,6 +1144,12 @@ class AccessibilityExtractor:
 
     def __init__(self, max_elements: int = None, max_headings: int = None):
         self._last_interactive: list[dict] = []
+        # Every control on the page as the last step saw it, and as this step
+        # first saw it, so what an action brought up can be told apart. A step
+        # starts at begin_step(); reads an action makes on its own account
+        # fall inside a step and do not move the line.
+        self._seen_before = None     # (address, mode, {(role, name)}) from the last step
+        self._seen_first = None      # the same, from this step's first read
         self._max_elements = max_elements
         self._max_headings = max_headings
         self._step: PageSnapshot | None = None
@@ -1032,9 +1170,16 @@ class AccessibilityExtractor:
     # after every action. Outside a step nothing is cached, so other callers
     # (agent.py, fast path, tools) behave exactly as before.
 
-    def begin_step(self, page) -> PageSnapshot:
-        """Start a fresh step snapshot for page."""
+    def begin_step(self, page, turn: bool = False) -> PageSnapshot:
+        """Start a fresh step snapshot for page.
+
+        turn: this is the start of a new step of the caller's own loop (the
+        agent's), so what the page held at the last such step becomes the
+        "before" that newly appeared controls are told apart from.
+        """
         self._step = PageSnapshot(page)
+        if turn:
+            self._seen_before, self._seen_first = self._seen_first, None
         return self._step
 
     def invalidate(self) -> None:
@@ -1067,11 +1212,23 @@ class AccessibilityExtractor:
         self.refs.begin_read()
         shown: list = []
         snap = self._snap_for(page)
+        try:
+            here = page.url
+        except Exception:
+            here = ""
+        if not isinstance(here, str):
+            here = ""
+        before = self._seen_before
+        known = (before[2] if before and here and before[:2] == (here, mode) else None)
+        all_now: set = set()
         result = extract_aria(page, max_elements or self._max_elements, self._max_headings,
                               task=task, previous_elements=previous, mode=mode,
                               _shown_out=shown, snapshot=snap, refs=self.refs,
                               row_labels=self.row_labels, dom_order=dom_order,
+                              known_before=known, _all_out=all_now,
                               element_filter=lambda els: self._filter_occluded(page, els))
+        if self._seen_first is None and all_now:
+            self._seen_first = (here, mode, all_now)
         from fantoma.dom.frames import collect_all_frame_elements
         main_empty = not result or "Elements: none found" in result
         # A page whose only controls sit inside an iframe (embedded login,
@@ -1400,6 +1557,19 @@ class AccessibilityExtractor:
             ref = self.refs.get(index)
             return (ref.role, ref.name) if ref else None
         return el.get("role", ""), el.get("name", "")
+
+    def describe(self, index: int) -> str:
+        """An element as it was listed: role "name" (in: its item). "" if unknown.
+
+        Used for the record of actions taken, where a bare number means
+        nothing once the page has moved on.
+        """
+        el = self._element(index)
+        if el is None:
+            sig = self.signature(index)
+            return f'{sig[0]} "{sig[1]}"' if sig else ""
+        ctx = el.get("_context")
+        return f'{el.get("role", "")} "{el.get("name", "")}"' + (f" (in: {ctx})" if ctx else "")
 
     def find_index_for_target(self, index: int, target: str):
         """Return the number of the control belonging to `target`, if different.

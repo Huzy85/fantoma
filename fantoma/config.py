@@ -60,6 +60,11 @@ class ExtractionConfig:
     max_elements: int = 20          # Max interactive elements shown to LLM
     max_headings: int = 25          # Max headings/text shown to LLM
     max_page_text: int = 12000      # Max chars of page text sent for extraction
+    # What the task-running agent is shown on each step. It reads a page to
+    # decide what to do, so it gets a longer control list than a single
+    # look-up needs, in page order, plus the page's own words.
+    agent_max_elements: int = 60
+    agent_page_text: int = 3000
 
 
 @dataclass

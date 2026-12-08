@@ -33,11 +33,13 @@ from fantoma.dom.page_reads import safe_evaluate_all
 
 log = logging.getLogger("fantoma.rows")
 
-# Groups looked at per read, and the largest group. Each group is one call
+# Groups looked at per read, and the largest group (a forum thread with 125
+# comments has 125 "Reply" links; 80 was too few and left all of them without
+# a label). Each group is one call
 # into the page, so the biggest groups go first (a column of "Add to cart"
 # before a pair of twin links); the rest keep whatever label they had.
 MAX_GROUPS = 12
-MAX_GROUP_SIZE = 80
+MAX_GROUP_SIZE = 400
 
 # Options belong to their dropdown, which is how they are told apart.
 _SKIP_ROLES = {"option"}
@@ -60,7 +62,18 @@ ROW_LABELS_JS = r"""(els) => {
   const alike = (a, b) => a.tagName === b.tagName
     && (a.parentElement === b.parentElement || (cls(a) !== '' && cls(a) === cls(b)));
   const ok = rows.map((r, i) => !!r && rows.some((o, j) => j !== i && o && alike(o, r)));
-  const text = n => fold(n.innerText || n.textContent || '');
+  // What a person reads in the node. innerText is empty for a link that
+  // holds only a picture, and textContent then returned the CSS of a <style>
+  // block inside it: a shop's grid labelled every button
+  // "(in: .product-image-container-71337 { width: 240px; })", and the click
+  // was then refused because that text is not in the row a person sees.
+  const text = n => {
+    const t = fold(n.innerText);
+    if (t) return t;
+    const c = n.cloneNode(true);
+    for (const x of c.querySelectorAll('style,script,noscript,template')) x.remove();
+    return fold(c.textContent);
+  };
   const picks = ['h1,h2,h3,h4,h5,h6,[role=heading]', 'th', 'a[href],[role=link]',
                  'dt,legend,summary,figcaption,caption',
                  '[class*="title" i],[class*="name" i]'];

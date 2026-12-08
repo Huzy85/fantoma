@@ -16,6 +16,7 @@ class StateTracker:
     def __init__(self, window: int = 6):
         self.fingerprints: deque[str] = deque(maxlen=window)
         self.action_norms: deque[str] = deque(maxlen=window)
+        self.urls: deque[str] = deque(maxlen=window)
         self._scroll_count: int = 0
         self._scroll_url: str = ""
         self._scroll_stale: int = 0  # scrolls where DOM didn't change
@@ -25,6 +26,7 @@ class StateTracker:
         """Record a step. Call after every action."""
         fp = hashlib.md5(f"{url}|{content[:800]}".encode()).hexdigest()
         self.fingerprints.append(fp)
+        self.urls.append(url)
 
         norm = re.sub(r"\{'element_id':\s*\d+\}", "{ID}", action_str)
         norm = re.sub(r"\s*->\s*(OK|FAILED|ERROR)", "", norm)
@@ -52,11 +54,18 @@ class StateTracker:
         return len(self.fingerprints) >= 3 and len(set(list(self.fingerprints)[-3:])) == 1
 
     def is_cycling(self) -> bool:
-        """Last 4 normalised actions have <= 2 unique values."""
+        """Last 4 normalised actions have <= 2 unique values.
+
+        Not when each of them landed on a different address: "Next" four
+        times through a five-page list is progress, and stopping there cut
+        every multi-page read short.
+        """
         if len(self.action_norms) < 4:
             return False
         last4 = list(self.action_norms)[-4:]
-        return len(set(last4)) <= 2
+        if len(set(last4)) > 2:
+            return False
+        return len(set(list(self.urls)[-4:])) < 4
 
     def scroll_limit_hit(self) -> bool:
         """Scroll limit: 2+ stale scrolls (DOM unchanged after scroll) OR 5+ total scrolls on same URL."""
@@ -76,6 +85,7 @@ class StateTracker:
         """Clear state for a new subtask."""
         self.fingerprints.clear()
         self.action_norms.clear()
+        self.urls.clear()
         self._scroll_count = 0
         self._scroll_url = ""
         self._scroll_stale = 0

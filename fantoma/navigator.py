@@ -6,6 +6,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from urllib.parse import urlparse
 
 from fantoma.dom.markdown import page_to_markdown, aria_text_fallback
@@ -42,7 +43,63 @@ _ACTION_VERBS = frozenset({
     "accept", "decline", "confirm", "toggle", "drag", "sort", "filter",
 })
 
+# Words from the list above that are a thing as often as an instruction
+# ("find my latest order", "the newest post"). They count only where an
+# instruction can stand: opening the sentence, or after "to", "and", "then".
+# Measured 2026-12-08: a look-up of an order was refused DONE twice and told
+# to "act on the page", which sent the model clicking at random.
+_NOUN_VERBS = frozenset({"order", "post", "reply", "set", "filter", "sort",
+                         "check", "type", "purchase", "download", "upload"})
+_IMPERATIVE_LEAD = (r"(?:^|,\s*|\b(?:to|and|then|please|also|now|just|must|should|"
+                    r"you|will|would|can|could)\s+)")
+
 _MAX_DONE_REJECTIONS = 2
+_MAX_NOTES = 30        # notes kept per run
+_NOTE_CHARS = 1500     # longest single note (a page of table rows fits)
+_NOTES_TOTAL = 8000    # all notes together
+# Room for a note and an action in one reply. At 300 a note listing a page of
+# rows used the whole reply, the DONE after it was cut off, and the model
+# wrote the same note again on every step until the budget ran out.
+_STEP_TOKENS = 700
+_NOTE_SAVED = ("Note saved; it is under 'Notes you took' and will stay there. "
+               "Do not write it again. Now take the next action on the page, "
+               "or say DONE if your notes and this page cover the task.")
+
+
+def _keep_note(notes: list, text: str) -> str:
+    """Store a note. Returns 'added', 'updated' (it restated an earlier note,
+    which it replaces), 'same' or 'full'."""
+    if text in notes:
+        return "same"
+    for i, old in enumerate(notes):
+        if SequenceMatcher(None, old, text, autojunk=False).ratio() > 0.8:
+            notes[i] = text
+            return "updated"
+    if len(notes) >= _MAX_NOTES or sum(map(len, notes)) + len(text) > _NOTES_TOTAL:
+        return "full"
+    notes.append(text)
+    return "added"
+_HISTORY_SHOWN = 60    # most past actions listed in a step prompt
+
+# Said once per subtask in place of stopping, then the stop applies.
+_STUCK_NUDGE = {
+    "scroll_limit": (
+        "STUCK: scrolling is not showing anything new. You have reached the "
+        "end of the page text. Use a control from the list "
+        "(a Next or page link if the list continues on another page), or say "
+        "DONE if you have what the task needs."),
+    "action_cycle": (
+        "STUCK: you are repeating the same actions (see Actions so far) and "
+        "the task is not moving forward. Do something different: another "
+        "control, another page, or DONE if the task is already complete."),
+    "dom_stagnant": (
+        "STUCK: your last actions did not change the page. A number that "
+        "failed is no longer on the page; pick from the current list below, "
+        "or try a different approach."),
+}
+_VERB_NAMES = {"click": "CLICK", "type_text": "TYPE", "select": "SELECT",
+               "scroll": "SCROLL", "navigate": "NAVIGATE", "go_back": "BACK",
+               "press_key": "PRESS"}
 _QUESTION_START = re.compile(r"^(?:what|what's|how|when|who|which|where|tell|give|show|list|find out|report)\b", re.I)
 
 
@@ -61,9 +118,99 @@ def _requires_state_change(instruction: str) -> bool:
         if not sentence or _QUESTION_START.match(sentence):
             continue
         for verb in _ACTION_VERBS:
-            if re.search(rf"\b{re.escape(verb)}\b", sentence):
+            lead = _IMPERATIVE_LEAD if verb in _NOUN_VERBS else r"\b"
+            if re.search(rf"{lead}{re.escape(verb)}\b", sentence):
                 return True
     return False
+
+
+def _same_site_scheme(url: str, current_url: str) -> str:
+    """An address on the site already open keeps that site's scheme.
+
+    Models write https:// from habit. On a site served over plain http (a
+    local or staging copy) that address does not load, and the step is lost.
+    """
+    try:
+        a, b = urlparse(url), urlparse(current_url)
+        if (a.hostname and a.hostname == b.hostname and a.port == b.port
+                and a.scheme != b.scheme and b.scheme in ("http", "https")):
+            return b.scheme + url[len(a.scheme):]
+    except Exception:
+        pass
+    return url
+
+
+# Parts of the page text after the first are this many times longer: the
+# first is kept short because every step pays for it, a later one is only
+# shown to a model that asked to read on.
+_READ_FACTOR = 3
+
+
+def _digest_parts(content: str, limit: int) -> list:
+    """The page's own words, cut into parts on line ends.
+
+    Links and buttons are left out (the element list has them, numbered) and
+    so are the header lines. What is left is what a person reads on the page:
+    table rows, totals, "Items 1 to 10 of 37", messages.
+    """
+    if not isinstance(content, str) or not content or limit <= 0:
+        return []
+    body = content.split("Page content:", 1)[-1]
+    parts, cur, size = [], [], 0
+    for line in body.split("\n"):
+        t = line.strip()
+        if not t or t.startswith(("link: ", "button: ")):
+            continue
+        room = limit * (_READ_FACTOR if parts else 1)
+        while len(t) > room:               # one line longer than a whole part
+            if cur:
+                parts.append("\n".join(cur))
+                cur, size = [], 0
+                room = limit * _READ_FACTOR
+            parts.append(t[:room])
+            t = t[room:]
+            room = limit * _READ_FACTOR
+        if cur and size + len(t) + 1 > room:
+            parts.append("\n".join(cur))
+            cur, size = [], 0
+        if t:
+            cur.append(t)
+            size += len(t) + 1
+    if cur:
+        parts.append("\n".join(cur))
+    return parts
+
+
+def _page_digest(content: str, limit: int, part: int = 0) -> str:
+    """One part of the page text for the step prompt, with where it sits.
+
+    A long page (a thread with 137 comments) used to show its first 3,000
+    characters and nothing else, whatever the model did: SCROLL moved the
+    browser and the text stayed put. SCROLL now moves through the parts.
+    """
+    parts = _digest_parts(content, limit)
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        return parts[0]
+    part = max(0, min(part, len(parts) - 1))
+    head = f"(part {part + 1} of {len(parts)} of the page text)\n" if part else ""
+    if part < len(parts) - 1:
+        tail = (f"\n... (the page has more text: this is part {part + 1} of "
+                f"{len(parts)}, SCROLL down shows the next part)")
+    else:
+        tail = "\n(end of the page text)"
+    return head + parts[part] + tail
+
+
+def _short_url(url: str) -> str:
+    """Path and query of a URL, for the action record."""
+    try:
+        u = urlparse(url)
+        tail = u.path + (f"?{u.query}" if u.query else "")
+    except Exception:
+        tail = url or ""
+    return tail if len(tail) <= 90 else tail[:87] + "..."
 
 
 MODE_MAP = Planner.MODE_MAP
@@ -97,10 +244,23 @@ SCROLL down|up
 NAVIGATE https://...
 BACK
 PRESS Enter
+NOTE "a fact from this page worth keeping"
 DONE
 
 Rules:
 - Match [number] to the element list shown below.
+- The element list is taken from the whole page, not only the part on
+  screen. Content shows the page text one part at a time: when it ends with
+  "the page has more text", SCROLL down shows the next part. NOTE what you
+  need from a part before you scroll on.
+- When a list continues on other pages (Next, Page 2, a results-per-page
+  choice), use those controls to see the rest before you answer.
+- You see one page at a time. When the task needs facts from more than one
+  page (a count over several pages, a comparison), write each page's facts
+  with NOTE before leaving it. Your notes are shown on every later step and
+  are used for the final answer.
+- "Actions so far" is what you have already done. Do not repeat an action
+  that did not help; choose a different control.
 - When several controls share a name, each shows the item it belongs to as
   (in: ...). To act on a specific item, pick the [number] whose (in: ...)
   names that item. Do NOT pick the first matching control -- that is a
@@ -143,6 +303,7 @@ Rules:
 - If information is not on the page, say exactly what is missing.
 - Report every relevant value that appears in the page content below. Titles, prices, dates, specs, pronunciations, descriptions — extract and state them, paraphrasing naturally where that reads better than a raw quote.
 - Do not invent values from general knowledge that are not in the page content. If a specific asked-for value is genuinely absent from the page, note which value is missing — never default to "not on page" when the page actually contains the answer.
+- When notes from earlier pages are given, use them together with the page content. An answer that spans several pages (a count, a total, a list) needs both.
 - """ + UNTRUSTED_NOTE
 
 
@@ -201,6 +362,17 @@ def _parse_actions(raw: str) -> list[tuple[str, dict]]:
                 break
             continue
 
+        m = re.match(r'NOTE\s*:?\s*(.+?)\s*$', line, re.IGNORECASE)
+        if m:
+            text = m.group(1).strip()
+            if len(text) >= 2 and text[0] in "\"'" and text[-1] == text[0]:
+                text = text[1:-1]
+            if text:
+                results.append(("note", {"text": text}))
+                if len(results) >= 5:
+                    break
+            continue
+
         m = re.match(r'SCROLL\s*(UP|DOWN)', line, re.IGNORECASE)
         if m:
             results.append(("scroll", {"direction": m.group(1).lower()}))
@@ -254,8 +426,18 @@ class Navigator:
     def execute(self, subtask: Subtask, fantoma, llm, tracker: StateTracker,
                 max_steps: int = 15, start_domain: str = "",
                 sensitive_data: dict = None, deadline: float = None,
-                target: str = "", spec=None) -> NavigatorResult:
+                target: str = "", spec=None, history: list = None,
+                notes: list = None) -> NavigatorResult:
+        """Run one subtask.
+
+        history and notes are lists the caller owns and passes to every
+        subtask of one run: the record of actions taken and the facts the
+        model chose to keep. Each step shows both, so a later page (or a
+        later subtask) knows what was done and found before it.
+        """
         self._meter = StepMeter()
+        self._notes = notes if isinstance(notes, list) else []
+        self._history = history if isinstance(history, list) else []
         try:
             return self._execute(subtask, fantoma, llm, tracker, max_steps,
                                  start_domain, sensitive_data, deadline,
@@ -302,6 +484,7 @@ class Navigator:
         empty_streak = 0  # consecutive empty/unparseable LLM responses
         visited_urls = set()       # pages seen this subtask
         nav_loop_targets = {}      # how often we've bounced back to an already-seen URL
+        text_part = {}             # address -> which part of the page text is shown
         # Premature-DONE guard state. requires_action is decided once from the
         # instruction; state_changed flips when an action that can actually
         # alter the page succeeds.
@@ -315,6 +498,15 @@ class Navigator:
         done_rejections = 0
         checker_unmet = ""   # last NO from the fresh-context checker, cleared on YES
         nudge = ""
+        notes, history = self._notes, self._history
+        warned = set()       # stop reasons already answered with a nudge
+        # What the agent is shown each step (see ExtractionConfig). Read
+        # defensively: callers and tests hand in stand-in browser objects.
+        ext_cfg = getattr(getattr(fantoma, "config", None), "extraction", None)
+        agent_cap = getattr(ext_cfg, "agent_max_elements", None)
+        agent_cap = agent_cap if isinstance(agent_cap, int) and agent_cap > 0 else None
+        text_cap = getattr(ext_cfg, "agent_page_text", None)
+        text_cap = text_cap if isinstance(text_cap, int) and text_cap > 0 else 0
 
         for step_num in range(1, max_steps + 1):
             # Wall-clock guard — a slow LLM can blow the time budget long before
@@ -359,19 +551,34 @@ class Navigator:
             # One ARIA read per step, shared by the before-snapshot used for
             # the change_line diff, the element list and the content summary.
             # Invalidated after every action below.
-            step_snap = fantoma._dom.begin_step(page)
+            step_snap = fantoma._dom.begin_step(page, turn=True)
             snap_before = aria_snapshot(page, step_snap)
 
             # Get filtered DOM
-            aria = fantoma._dom.extract(page, task=subtask.instruction, mode=dom_mode)
+            if agent_cap:
+                aria = fantoma._dom.extract(page, task=subtask.instruction, mode=dom_mode,
+                                            max_elements=agent_cap, dom_order=True)
+            else:
+                aria = fantoma._dom.extract(page, task=subtask.instruction, mode=dom_mode)
             aria = store.mask(aria, current_url)
             usable = store.names_for(current_url)
 
-            # Get page content for state tracking
+            # Get page content for state tracking, and the page's own words
+            # for the prompt. Same shared read, so no extra trip to the page.
+            digest = ""
+            part_key, parts_n = _norm_url(current_url), 1
             try:
-                last_content = fantoma._dom.extract_content(page)[:800]
+                full_content = fantoma._dom.extract_content(page)
+                last_content = full_content[:800]
+                if dom_mode != "content":
+                    parts_n = max(1, len(_digest_parts(full_content, text_cap)))
+                    text_part[part_key] = min(text_part.get(part_key, 0), parts_n - 1)
+                    digest = store.mask(_page_digest(
+                        full_content, text_cap, text_part[part_key]), current_url)
             except Exception:
                 last_content = ""
+            if digest:
+                aria = f"{aria}\n\nContent:\n{digest}"
 
             # Build prompt
             system = NAVIGATOR_SYSTEM
@@ -387,7 +594,16 @@ class Navigator:
             if getattr(fantoma, "_webmcp", False) is True:
                 webmcp_block = fantoma.webmcp_prompt()
                 webmcp_block = store.mask(webmcp_block, current_url)
-            user_msg = (f"{task_block}\n\n{prefix}{secrets_line}Change: {change_line}\n"
+            # Notes, then the record of actions: both only ever grow at the
+            # end, so the prompt cache holds up to the newest line.
+            memory = ""
+            if notes:
+                memory += "Notes you took:\n" + "\n".join(f"- {n}" for n in notes) + "\n\n"
+            if history:
+                first = max(0, len(history) - _HISTORY_SHOWN)
+                memory += ("Actions so far:\n" + "\n".join(
+                    f"{first + k + 1}. {h}" for k, h in enumerate(history[first:])) + "\n\n")
+            user_msg = (f"{task_block}\n\n{memory}{prefix}{secrets_line}Change: {change_line}\n"
                         f"{webmcp_block}\nPage ({current_url}):\n"
                         f"{wrap_untrusted(aria, current_url)}")
 
@@ -397,7 +613,7 @@ class Navigator:
             ]
             self._meter.prompt_chars = len(system) + len(user_msg)
 
-            raw = llm.chat(messages, max_tokens=300)
+            raw = llm.chat(messages, max_tokens=_STEP_TOKENS)
             actions = _parse_actions(raw) if raw else []
             if _LOG_RAW:
                 log.info("LLM raw (%d chars, %d actions): %r", len(raw or ""),
@@ -505,16 +721,52 @@ class Navigator:
                         replay_steps=replay_steps if replay_ok else None,
                     )
 
+                # A note changes nothing on the page; it is kept and shown on
+                # every later step, and handed to the final answer.
+                if action_type == "note":
+                    text = store.mask(params.get("text", ""), current_url)[:_NOTE_CHARS]
+                    kept = _keep_note(notes, text)
+                    log.info("Note (%s): %s", kept, text[:200])
+                    if kept in ("same", "updated"):
+                        nudge = ("That note is already saved. Take the next "
+                                 "action, or say DONE.")
+                    elif kept == "full":
+                        nudge = ("Your notes are full. Work from the notes you "
+                                 "have: take the next action, or say DONE.")
+                    elif len(actions) == 1:
+                        nudge = _NOTE_SAVED
+                    steps_detail.append({
+                        "step": step_num, "action": f"note({text[:120]!r})",
+                        "success": True, "url": current_url,
+                    })
+                    # Counted as a step that left the page as it was, so a run
+                    # of nothing but notes is caught like any other stall.
+                    tracker.add(current_url, last_content, "note")
+                    continue
+
+                if action_type == "navigate":
+                    try:
+                        params["url"] = _same_site_scheme(
+                            params.get("url", ""), fantoma._engine.get_page().url)
+                    except Exception:
+                        pass
+
                 # Navigation-loop guard: if the model keeps bouncing back to a
                 # page it already left (e.g. re-doing a login it already
                 # completed), stop here WITHOUT navigating away — the current
                 # page is the likely goal — and extract from it.
+                # Going back to a list between its items is not a loop: a
+                # return only counts when the run saw no new page and kept no
+                # new note since the last return to the same address.
                 if action_type == "navigate":
                     target = _norm_url(params.get("url", ""))
                     live_url = _norm_url(fantoma._engine.get_page().url)
                     if target and target in visited_urls and target != live_url:
-                        nav_loop_targets[target] = nav_loop_targets.get(target, 0) + 1
-                        if nav_loop_targets[target] >= 2:
+                        seen = (len(visited_urls), tuple(notes))
+                        count, before = nav_loop_targets.get(target, (0, None))
+                        count = count + 1 if seen == before or before is None else 1
+                        nav_loop_targets[target] = (count, seen)
+                        if count >= 2:
                             log.info("Navigation loop to %s — stopping on current page", target)
                             data = self._extract_answer(subtask, fantoma, llm)
                             tail = [s["action"] for s in steps_detail[-5:]]
@@ -567,6 +819,18 @@ class Navigator:
                     or params.get("direction") or params.get("key")
                     or params.get("url")
                 )
+                # The same action in words, for "Actions so far". Built here,
+                # while params still hold placeholders rather than secrets.
+                hist = _VERB_NAMES.get(action_type, action_type.upper())
+                if "element_id" in params:
+                    try:
+                        what = fantoma._dom.describe(params["element_id"])
+                    except Exception:
+                        what = ""
+                    hist += f" {what}" if isinstance(what, str) and what else f" [{params['element_id']}]"
+                if replay_value:
+                    hist += (f' "{replay_value}"' if action_type in ("type_text", "select")
+                             else f" {replay_value}")
 
                 # Re-read the URL right now: a redirect since the step began
                 # must not let a secret be typed on the wrong site.
@@ -642,9 +906,9 @@ class Navigator:
                     snap_before = snap_after  # track across multi-action batches
                 except Exception:
                     change_line = "No changes detected"
-                notes = result.get("notes") if isinstance(result, dict) else None
-                if notes:
-                    change_line = f"{change_line} | " + " ".join(notes)
+                act_notes = result.get("notes") if isinstance(result, dict) else None
+                if act_notes:
+                    change_line = f"{change_line} | " + " ".join(act_notes)
 
                 # Element numbers used to be positions in a list that was
                 # rebuilt on every read, so any action after a re-render acted
@@ -685,6 +949,27 @@ class Navigator:
                     )[:800]
                 except Exception:
                     post_content = last_content
+                # SCROLL moves through the parts of the page text. A scroll
+                # that reached a new part is progress, so it is told apart
+                # from one that had nowhere left to go.
+                if (action_type == "scroll" and result.get("success")
+                        and _norm_url(post_action_url) == part_key):
+                    move = -1 if params.get("direction") == "up" else 1
+                    text_part[part_key] = max(0, min(
+                        text_part.get(part_key, 0) + move, parts_n - 1))
+                    post_content = f"[part {text_part[part_key]}] {post_content}"
+                # Record the action and what came of it.
+                if _norm_url(post_action_url) != _norm_url(pre_action_url) or (
+                        action_type in ("navigate", "go_back")):
+                    hist += f" -> {outcome}, now on {_short_url(post_action_url)}"
+                elif outcome == "OK" and change_line in ("No visible changes",
+                                                         "No changes detected"):
+                    hist += " -> OK, but nothing on the page changed"
+                elif outcome != "OK" and act_notes:
+                    hist += f" -> {outcome}: " + store.mask(" ".join(act_notes), post_action_url)[:160]
+                else:
+                    hist += f" -> {outcome}"
+                history.append(hist)
                 # The cycle detector compares actions with the element number
                 # stripped, so four clicks on four different controls (add,
                 # cart, checkout, continue) read as one action repeated and
@@ -738,6 +1023,18 @@ class Navigator:
 
             # Check stagnation
             should_stop, reason = tracker.should_stop()
+            if should_stop and reason in _STUCK_NUDGE and reason not in warned:
+                # Stopping here ended runs the model could still finish: two
+                # scrolls on a page that does not grow, or two clicks on a
+                # number that had gone, and the task was abandoned at step 4
+                # (measured 2026-12-08). Say what is wrong once; if it
+                # happens again the stop applies.
+                warned.add(reason)
+                nudge = _STUCK_NUDGE[reason]
+                tracker.reset()
+                log.info("Navigator stuck: %s (step %d), telling the model once",
+                         reason, step_num)
+                should_stop = False
             if should_stop:
                 log.info("Navigator stopping: %s (step %d)", reason, step_num)
                 data = self._extract_answer(subtask, fantoma, llm)
@@ -842,13 +1139,17 @@ class Navigator:
             body = getattr(self, "_secrets", SecretStore()).mask(body, page.url)
             title = rendered["title"]
             content = wrap_untrusted(f"Page title: {title}\nURL: {page.url}\n\n{body}", page.url)
+            kept = getattr(self, "_notes", None) or []
+            notes_block = ("Notes taken on earlier pages of this site:\n"
+                           + wrap_untrusted("\n".join(f"- {n}" for n in kept), page.url)
+                           + "\n\n") if kept else ""
             log.info(
                 "Extract: body=%d chars title=%r url=%s",
                 len(body), title[:80], page.url,
             )
             messages = [
                 {"role": "system", "content": EXTRACT_ON_DONE},
-                {"role": "user", "content": f"Task: {subtask.instruction}\n{today_line()}\n\nPage content:\n{content}"},
+                {"role": "user", "content": f"Task: {subtask.instruction}\n{today_line()}\n\n{notes_block}Page content:\n{content}"},
             ]
             answer = llm.chat(messages, max_tokens=1000) or ""
             log.info("Extract: answer=%d chars, preview=%r", len(answer), answer[:150])

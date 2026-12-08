@@ -14,7 +14,7 @@ Limitations:
 import logging
 import re
 
-from fantoma.dom.page_reads import read_aria
+from fantoma.dom.page_reads import QNAME, plain_name, read_aria
 
 log = logging.getLogger("fantoma.frames")
 
@@ -54,12 +54,12 @@ def extract_frame_elements(frame) -> list[dict]:
         if not line:
             continue
 
-        match = re.match(r'(\w+)\s*"([^"]*)"(?:\s*\[(.+?)\])?', line)
+        match = re.match(r'(\w+)\s*' + QNAME + r'(?:\s*\[(.+?)\])?', line)
         if not match:
             continue
 
         role = match.group(1)
-        name = match.group(2)
+        name = plain_name(match.group(2))
         if role not in _INTERACTIVE_ROLES or not name:
             continue
 

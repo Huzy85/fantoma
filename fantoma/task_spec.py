@@ -316,4 +316,10 @@ def verify_outcome(spec: TaskSpec, end_url: str, end_page: str) -> tuple[bool, s
 
     if target in page_low:
         return True, f"{spec.target} present on the final page"
+    # A question is answered from wherever the facts were, which is often not
+    # the last page open, and a quoted word in a question is as likely a
+    # format instruction ("reply with 'count' and 'amount'") as something on
+    # the site. Its absence from the final page proves nothing.
+    if spec.action in ("", "extract"):
+        return True, "cannot be judged from the final page"
     return False, f"{spec.target} not found on the final page"

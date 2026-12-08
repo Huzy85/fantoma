@@ -14,7 +14,7 @@ Usage in navigator:
 import re
 import logging
 
-from fantoma.dom.page_reads import read_aria
+from fantoma.dom.page_reads import QNAME, plain_name, read_aria
 
 log = logging.getLogger("fantoma.aria_diff")
 
@@ -41,7 +41,7 @@ def _parse_line(line: str) -> tuple[str, str, str] | None:
     if not stripped:
         return None
 
-    m = re.match(r'^(\w+)(?:\s+"([^"]*)")?(.*)$', stripped)
+    m = re.match(r'^(\w+)(?:\s+' + QNAME + r')?(.*)$', stripped)
     if not m:
         return None
 
@@ -49,7 +49,7 @@ def _parse_line(line: str) -> tuple[str, str, str] | None:
     if role not in _TRACKED:
         return None
 
-    name = m.group(2) or ""
+    name = plain_name(m.group(2))
     rest = m.group(3).strip()
 
     # Value, then every state flag. Taking only the first flag meant an

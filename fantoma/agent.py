@@ -21,6 +21,7 @@ from fantoma.navigator import Navigator, NavigatorResult, _requires_state_change
 from fantoma.state_tracker import StateTracker
 from fantoma.task_spec import parse_task, verify_outcome
 from fantoma.dom.page_reads import reset_stuck
+from fantoma.prompt_parts import note_task
 from fantoma.fast_path import run_fast_path, split_clauses, _QUESTION
 from fantoma.secrets_scope import SecretStore, refusal_message
 from fantoma.validator import validate_answer
@@ -420,6 +421,13 @@ class Agent:
         even within the step budget.
         """
         log.info("Task: %s", task)
+        note_task(task)
+        # One record of actions and one set of notes for the whole run, shared
+        # by every subtask, so nothing learned on an earlier page is lost.
+        run_history, run_notes = [], []
+        nav = getattr(self, "_navigator", None)
+        if nav is not None:
+            nav._history, nav._notes = run_history, run_notes
         # Parse the sentence once into fields. Two uses: the navigator gets a
         # target to match rather than prose to interpret, and the finished
         # page can be checked against that target instead of taking the
@@ -543,6 +551,8 @@ class Agent:
                 deadline=deadline,
                 target=self._spec.target,
                 spec=self._spec,
+                history=run_history,
+                notes=run_notes,
             )
 
             all_steps.extend(phase1_result.steps_detail)
@@ -586,6 +596,8 @@ class Agent:
                 f"Stopped because: {phase1_ctx['failure_reason'] or 'unknown'}",
                 f"Last actions: {'; '.join(phase1_ctx['last_actions'] or []) or 'none'}",
             ]
+            if run_notes:
+                ctx_lines.append("Notes taken so far: " + " | ".join(run_notes))
             summary = self._get_page_summary()
             enriched_summary = "\n".join(ctx_lines) + "\n\n" + summary
 
@@ -627,6 +639,8 @@ class Agent:
                     deadline=deadline,
                     target=self._spec.target,
                     spec=self._spec,
+                    history=run_history,
+                    notes=run_notes,
                 )
 
                 all_steps.extend(result.steps_detail)
