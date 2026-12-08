@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.14.0 — unreleased
+## 0.14.0 — 2026-12-08
 
 ### Security
 - The Camoufox site-rule fixes found while building this release shipped early as 0.13.3. See that entry for the detail and the two known limits.
@@ -37,7 +37,13 @@
 - Step commands from the terminal, 8 journeys run three times on each browser: 24 of 24 on Camoufox, 24 of 24 on Chromium. Median reply to an action 245 characters (the full page list it replaces was 1,333), median action 2.0 s, and a command that only asks the session takes 0.06 to 0.07 s.
 - The same through the MCP tools, 11 journeys run three times on each browser: 33 of 33 on Chromium, 32 of 33 on Camoufox. The one miss was the empty-page read fixed above; that journey then passed 14 of 14.
 - Read, action and protected-site checks on Camoufox with the site rules live: 10 of 10.
-- The LLM-driven benchmark (60 tasks) was last run before the Camoufox fix: 60 of 60. It has not been run again since.
+- The LLM-driven benchmark (`tools/fantoma_bench.py`, 20 flows run three times) on the final code: 57 of 60 flows and 90 of 93 checkpoints on each of two local models, Qwen4-35B-A3B and Gemma 4 26B-A4B on llama.cpp. The three misses on each model are one flow, the key-press page, and they follow from the click fix above. Pressing Enter inside that page's box shows "You entered: ENTER" and reloads the page in the same moment, so the message is gone before the page is graded. The build before the fix scored 60 of 60 because its click sent an Enter of its own: the page reloaded first, and the flow's Enter then landed outside the box, where the message stays. Checked by hand on the final build.
+- A Claude Haiku agent given a terminal and the skill file: 10 journeys and 3 reads of sites that refuse a plain fetch (Indeed, Zillow, eBay), each run three times, 39 runs in all. The same agent, tasks and grader were then run with agent-browser 0.45.0 in the terminal.
+  - Journeys passed, of 30: Fantoma 27, agent-browser 28. Fantoma's figure counts a re-run. The grader first read only Fantoma's control list, which holds no paragraph text, and failed the dynamic-controls journey 0 of 3 with "It's gone!" on the page. Reading the page text as well, as it does for agent-browser, that journey passed 3 of 3. As first graded Fantoma had 24.
+  - The key-press journey: Fantoma 0 of 3 (the reload described above), agent-browser 1 of 3.
+  - Protected-site reads passed, of 9: Fantoma 5 (Indeed 3 of 3, Zillow 2 of 3, eBay 0 of 3), agent-browser 1 (Indeed 1 of 3). eBay answered both tools with an empty page or an error page that day.
+  - Median commands per task: Fantoma 5, agent-browser 7. Tokens into the agent over the 39 runs: 1.68 million with Fantoma, 4.53 million with agent-browser.
+  - Median seconds per task: Fantoma 21.1, agent-browser 11.9. Both legs ran at the same time as the local-model benchmark above, so both are slower than on a quiet machine.
 - MCP tool descriptions: 3,097 characters for the four new tools, 12,115 for all nine.
 
 ## 0.13.3 — 2026-12-06
