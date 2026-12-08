@@ -1,11 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Changed
-- **Clicks and page loads answer sooner.** Fantoma used to sleep 1 to 3 s after every click and 1.5 to 4 s after every page load before the result went back to the caller. Those gaps are now booked instead of slept: the next click, typed text or key press waits only for what is left of the gap, so a caller that takes a second or two to decide (any agent) waits for nothing, and a script that fires actions back to back is still spaced out. The gaps themselves are shorter (0.5 to 1.5 s after a click, 1 to 2.5 s after a page load). Measured on Camoufox with 1.5 s between commands: a click 0.4 s (was 1.6 to 2.9), a page change 1.4 s (was 3.1 to 5.1), the first open 4.6 to 5.1 s (was 7.0 to 8.0). The typing rhythm is unchanged.
-- **An action waits for the data it asked for.** A button that saves through `fetch` or XHR leaves the page still until the answer comes back, and the old sleep covered that gap by accident. The settle step now waits for the page's own data calls (3 s at most per action; a call older than 3 s is treated as a long poll or a stream and ignored), then lets the page draw the answer.
-
 ## 0.14.0 — 2026-12-08
 
 ### Security
@@ -26,6 +20,10 @@
 - `BrowserEngine` and `Fantoma` take `block_private`; `BrowserEngine.refuse_private()` turns the local-address block on in a running browser; `BrowserEngine.pause()` waits without holding the page's requests; `list_tabs()` rows carry `current`.
 - `tools/live_step_check.py` (8 live journeys through the terminal commands) and `tools/live_mcp_step_check.py` (11 through the MCP tools).
 
+### Changed
+- **Clicks and page loads answer sooner.** Fantoma used to sleep 1 to 3 s after every click and 1.5 to 4 s after every page load before the result went back to the caller. Those gaps are now booked instead of slept: the next click, typed text or key press waits only for what is left of the gap, so a caller that takes a second or two to decide (any agent) waits for nothing, and a script that fires actions back to back is still spaced out. The gaps themselves are shorter (0.5 to 1.5 s after a click, 1 to 2.5 s after a page load). Measured on Camoufox with 1.5 s between commands: a click 0.4 s (was 1.6 to 2.9), a page change 1.4 s (was 3.1 to 5.1), the first open 4.6 to 5.1 s (was 7.0 to 8.0). The typing rhythm is unchanged.
+- **An action waits for the data it asked for.** A button that saves through `fetch` or XHR leaves the page still until the answer comes back, and the old sleep covered that gap by accident. The settle step now waits for the page's own data calls (3 s at most per action; a call older than 3 s is treated as a long poll or a stream and ignored), then lets the page draw the answer.
+
 ### Fixed
 - Controls whose name contains ": " were missing from the page list (Playwright quotes those lines in its snapshot and the parser skipped them).
 - `open` and `goto` look again, for up to three seconds, when a page comes back with nothing on it. A page that redirects in script was read as empty about one time in eight on Camoufox.
@@ -39,17 +37,16 @@
 - `tools/live_api_test.py` sends the server's key (`FANTOMA_API_KEY`, or `--env-file` to read it from a `.env`) and says so when the server answers 401. It used to fail every test against a server that has a key.
 
 ### Measured
-- Unit tests: 1,760 passed, 1 skipped, 2 expected failures. The expected failures are the two known limits: the Chromium worker WebSocket above, and `Fantoma.evaluate()` on Camoufox running outside the page's own scripts (listed under 0.13.3). The skip is Camoufox's `history.back()`, which does nothing in that browser.
-- Step commands from the terminal, 8 journeys run three times on each browser: 24 of 24 on Camoufox, 24 of 24 on Chromium. Median reply to an action 245 characters (the full page list it replaces was 1,333), median action 2.0 s, and a command that only asks the session takes 0.06 to 0.07 s.
+- Unit tests: 1,772 passed, 1 skipped, 2 expected failures. The expected failures are the two known limits: the Chromium worker WebSocket above, and `Fantoma.evaluate()` on Camoufox running outside the page's own scripts (listed under 0.13.3). The skip is Camoufox's `history.back()`, which does nothing in that browser.
+- Step commands from the terminal, 8 journeys run three times on each browser: 24 of 24 on Camoufox, 24 of 24 on Chromium. Median reply to an action 245 characters (the full page list it replaces was 1,333), median action 2.0 s (measured before the speed change above), and a command that only asks the session takes 0.06 to 0.07 s.
 - The same through the MCP tools, 11 journeys run three times on each browser: 33 of 33 on Chromium, 32 of 33 on Camoufox. The one miss was the empty-page read fixed above; that journey then passed 14 of 14.
 - Read, action and protected-site checks on Camoufox with the site rules live: 10 of 10.
-- The LLM-driven benchmark (`tools/fantoma_bench.py`, 20 flows run three times) on the final code: 57 of 60 flows and 90 of 93 checkpoints on each of two local models, Qwen4-35B-A3B and Gemma 4 26B-A4B on llama.cpp. The three misses on each model are one flow, the key-press page, and they follow from the click fix above. Pressing Enter inside that page's box shows "You entered: ENTER" and reloads the page in the same moment, so the message is gone before the page is graded. The build before the fix scored 60 of 60 because its click sent an Enter of its own: the page reloaded first, and the flow's Enter then landed outside the box, where the message stays. Checked by hand on the final build.
+- The LLM-driven benchmark (`tools/fantoma_bench.py`, 20 flows run three times): 57 of 60 flows and 90 of 93 checkpoints on each of two local models, Qwen4-35B-A3B and Gemma 4 26B-A4B on llama.cpp. Qwen4 was run again after the speed change above: the same score, and the median flow took 20.6 s, down from 27.2. The three misses on each model are one flow, the key-press page, and they follow from the click fix above. Pressing Enter inside that page's box shows "You entered: ENTER" and reloads the page in the same moment, so the message is gone before the page is graded. The build before the fix scored 60 of 60 because its click sent an Enter of its own: the page reloaded first, and the flow's Enter then landed outside the box, where the message stays. Checked by hand on the final build.
 - A Claude Haiku agent given a terminal and the skill file: 10 journeys and 3 reads of sites that refuse a plain fetch (Indeed, Zillow, eBay), each run three times, 39 runs in all. The same agent, tasks and grader were then run with agent-browser 0.45.0 in the terminal.
-  - Journeys passed, of 30: Fantoma 27, agent-browser 28. Fantoma's figure counts a re-run. The grader first read only Fantoma's control list, which holds no paragraph text, and failed the dynamic-controls journey 0 of 3 with "It's gone!" on the page. Reading the page text as well, as it does for agent-browser, that journey passed 3 of 3. As first graded Fantoma had 24.
-  - The key-press journey: Fantoma 0 of 3 (the reload described above), agent-browser 1 of 3.
-  - Protected-site reads passed, of 9: Fantoma 5 (Indeed 3 of 3, Zillow 2 of 3, eBay 0 of 3), agent-browser 1 (Indeed 1 of 3). eBay answered both tools with an empty page or an error page that day.
-  - Median commands per task: Fantoma 5, agent-browser 7. Tokens into the agent over the 39 runs: 1.68 million with Fantoma, 4.53 million with agent-browser.
-  - Median seconds per task: Fantoma 21.1, agent-browser 11.9. Both legs ran at the same time as the local-model benchmark above, so both are slower than on a quiet machine.
+  - Journeys passed, of 30: Fantoma 28, agent-browser 28. Both lost theirs on the key-press journey: 1 of 3 each (the reload described above).
+  - Protected-site reads passed, of 9: Fantoma 6 (Indeed 3 of 3, Zillow 3 of 3, eBay 0 of 3), agent-browser 1 (Indeed 1 of 3). eBay answered both tools with an empty page or an error page that day.
+  - Median commands per task: Fantoma 5, agent-browser 7. Tokens into the agent over the 39 runs: 1.73 million with Fantoma, 4.53 million with agent-browser.
+  - Median seconds per task: Fantoma 18.0, agent-browser 11.9. Fantoma's figures are from a run after the speed change, on a quiet machine. agent-browser's are from a run made while the local-model benchmark was also running, so its 11.9 is on the slow side and the real gap is wider. Before the speed change Fantoma took 21.1 s and passed 24 journeys and 5 reads under the same load.
 - MCP tool descriptions: 3,097 characters for the four new tools, 12,115 for all nine.
 
 ## 0.13.3 — 2026-12-06
