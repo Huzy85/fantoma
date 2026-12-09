@@ -1074,3 +1074,52 @@ def test_an_echoed_outcome_mark_is_not_typed_into_the_field():
     # An arrow inside the quotes is the user's text.
     assert _parse_actions('TYPE [5] "a -> OK b"') == [
         ("type_text", {"element_id": 5, "text": "a -> OK b"})]
+
+
+def test_a_reply_stops_at_the_action_whose_control_went_away():
+    """CLICK [60] replaced the link field; TYPE [61] had nowhere to go and
+    was skipped without a word, and CLICK [67] still sent the form."""
+    import itertools
+    from fantoma.navigator import Navigator
+    nav = Navigator()
+    page = MagicMock()
+    type(page).url = PropertyMock(return_value="https://site.com/submit")
+    page.title.return_value = "T"
+    fantoma = MagicMock()
+    fantoma.config.extraction.agent_max_elements = 60
+    fantoma.config.extraction.agent_page_text = 1000
+    fantoma._engine.get_page.return_value = page
+    fantoma._dom.extract.return_value = "[60] radio 'Image'"
+    fantoma._dom.extract_content.return_value = "Page content:\nform"
+    fantoma._dom.signature.return_value = None
+    fantoma._dom.can_resolve.side_effect = lambda page, n: n != 61
+    fantoma.click.return_value = {"success": True}
+    seen, queue = [], ['CLICK [60]\nTYPE [61] "http://x/y.jpg"\nCLICK [67]', "DONE"]
+
+    def chat(messages, **k):
+        seen.append(messages[-1]["content"])
+        return queue.pop(0) if queue else "DONE"
+    llm = MagicMock()
+    llm.chat.side_effect = chat
+    n = itertools.count()
+    with patch("fantoma.navigator.aria_snapshot", side_effect=lambda *a, **k: {f"k{next(n)}": 1}):
+        with patch("fantoma.navigator.aria_diff", return_value="- [textbox] URL"):
+            with patch("fantoma.navigator.classify_blocker", return_value=None):
+                nav.execute(Subtask("post the image link", "find", "done"),
+                            fantoma, llm, StateTracker(), max_steps=4)
+    assert fantoma.click.call_count == 1          # [67] was held back
+    fantoma.type_text.assert_not_called()
+    assert "TYPE [61] -> NOT DONE" in seen[1]
+
+
+def test_a_reading_step_that_names_a_control_gets_the_list_and_clicks_nothing_blind():
+    fantoma, _ = _rig()
+    fantoma._dom.extract.side_effect = lambda page, **kw: (
+        "Page content:\n  94 records found" if kw.get("mode") == "content"
+        else '[0] combobox "Period"')
+    _, prompts = _run(fantoma, ["CLICK [10]", "DONE", "answer"],
+                      subtask=Subtask("read the top seller", "read", "done"))
+    fantoma.click.assert_not_called()
+    assert '[0] combobox "Period"' not in prompts[0]
+    assert '[0] combobox "Period"' in prompts[1]
+    assert "shown to you as text only" in prompts[1]

@@ -223,8 +223,24 @@ def test_queue_keeps_resolvable_and_drops_stale():
         (4, ("scroll", {"direction": "down"})),
     ]
     stale = set()
-    Navigator._screen_queue(fantoma, queued, stale, "click", page.url)
-    assert stale == {2}
+    gone = Navigator._screen_queue(fantoma, queued, stale, "click", page.url)
+    # Beta is gone; what was queued behind it assumed it would run, so it
+    # goes too (a form was submitted without the field that vanished).
+    assert gone == 2 and stale == {2, 3, 4}
+
+
+def test_queue_untouched_when_every_target_still_resolves():
+    a, b = btn("Alpha"), btn("Beta")
+    page, ex = Page([a, b]), AccessibilityExtractor()
+    nums = read(ex, page)
+    fantoma = SimpleNamespace(_dom=ex, _engine=SimpleNamespace(get_page=lambda: page))
+    page.els = [b, a]
+    stale = set()
+    gone = Navigator._screen_queue(fantoma, [
+        (1, ("click", {"element_id": nums[("button", "Alpha", 0)]})),
+        (2, ("click", {"element_id": nums[("button", "Beta", 0)]})),
+        (3, ("scroll", {"direction": "down"}))], stale, "click", page.url)
+    assert gone is None and stale == set()
 
 
 def test_queue_all_dropped_when_page_moved():

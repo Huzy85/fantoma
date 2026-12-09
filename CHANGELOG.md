@@ -22,6 +22,8 @@ Found by running the agent (`Agent.run`) with a local model on the WebArena-Veri
 - The agent's final answer now sees the list of actions already carried out. On a "do this" task a weaker model answered "I cannot click buttons" over a post the run had just made.
 - `select` aimed at an option of an open built list picks that option, and a path-style name ("f/books") matches the option "books".
 - An action line that names its control the way the history does (`CLICK button "Post"`) is understood when exactly one control has that role and name.
+- On a step planned as "read this page" the agent saw the page as text only, with no numbered controls. When the page needed one more action first (change a report's period, sort a table, open the next page) the model named a number anyway and a control it had never seen was clicked. Nothing is clicked now: the controls are listed from the next step and the model chooses again.
+- When one action in a reply could not run because its control had gone, the actions after it still ran: a form was submitted without the field that vanished. They are now held back too, and the agent is told which action was not done.
 - A plan that opened with a sentence ("Looking at the page, here is the plan:") had that sentence run as its first step.
 - A stuck run no longer falls back to a Google search of the task text when the site is on a local address or the task changes something on the site.
 

@@ -732,9 +732,33 @@ class Navigator:
                 continue
             empty_streak = 0
 
+            # A reading step is shown the page as text, with no numbered
+            # controls. A reply that names a control anyway (the report needs
+            # its period changed, the table its next page) points at something
+            # the model never saw: nothing is run, and from the next step on
+            # the controls are listed so the model can pick the real one.
+            if dom_mode == "content" and any(
+                    "element_id" in (p or {}) for _, p in actions):
+                dom_mode = "navigate"
+                log.info("Reading view left at step %d: the model asked for a control",
+                         step_num)
+                nudge = ("NOT DONE: this page was shown to you as text only, so the "
+                         "control you named was not on your list and nothing was "
+                         "clicked or typed. The page's controls are listed with "
+                         "numbers below. Choose again from that list.")
+                continue
+
             stale = set()   # positions in `actions` whose target is gone
+            gone_at = None  # the first of them, when its control vanished
             for pos, (action_type, params) in enumerate(actions):
                 if pos in stale:
+                    # Said once, or the model believes the whole reply ran.
+                    if pos == gone_at:
+                        history.append(
+                            f"{_VERB_NAMES.get(action_type, action_type.upper())} "
+                            f"[{params.get('element_id')}] -> NOT DONE: that control went "
+                            "away after the action before it. Nothing after it in the "
+                            "same reply was run either")
                     continue
                 if action_type == "done":
                     # A task that asks the agent to *do* something is not
@@ -1030,8 +1054,10 @@ class Navigator:
                     queued = [(k, a) for k, a in enumerate(actions)
                               if k > pos and k not in stale]
                     if queued:
-                        self._screen_queue(fantoma, queued, stale, action_type,
-                                           pre_action_url)
+                        gone = self._screen_queue(fantoma, queued, stale, action_type,
+                                                  pre_action_url)
+                        if gone is not None and gone_at is None:
+                            gone_at = gone
 
                 # Update state tracker with the POST-action DOM content, not
                 # the stale once-per-round snapshot. Using last_content here
@@ -1174,8 +1200,15 @@ class Navigator:
         )
 
     @staticmethod
-    def _screen_queue(fantoma, queued, stale: set, after: str, start_url: str) -> None:
+    def _screen_queue(fantoma, queued, stale: set, after: str, start_url: str):
         """After the page changed, mark queued actions whose target is gone.
+
+        Everything queued behind a gone target goes with it: those actions
+        were written on the understanding that it would run. Measured
+        2026-12-09: a form's link field vanished, the batch carried on and
+        submitted the form without the link. Returns the position of the
+        first gone action (None if there is none) so the caller can tell
+        the model.
 
         queued is a list of (position, (action_type, params)). Positions of
         actions to skip are added to `stale`. Actions with no element target
@@ -1188,10 +1221,15 @@ class Navigator:
         except Exception:
             moved = True
         dropped = []
+        gone_at = None
         for k, (kind, params) in queued:
             if moved:
                 stale.add(k)
                 dropped.append(f"{kind}[{params.get('element_id', '-')}] (new page)")
+                continue
+            if gone_at is not None:
+                stale.add(k)
+                dropped.append(f"{kind}[{params.get('element_id', '-')}] (behind a gone one)")
                 continue
             if "element_id" not in params:
                 continue
@@ -1203,6 +1241,7 @@ class Navigator:
                 ok = False
             if not ok:
                 stale.add(k)
+                gone_at = k
                 dropped.append(f"{kind}[{n}] (gone or ambiguous)")
         kept = len(queued) - len(dropped)
         log.info(
@@ -1210,6 +1249,7 @@ class Navigator:
             "target still resolves, dropping %d%s",
             after, kept, len(dropped),
             (": " + ", ".join(dropped)) if dropped else "")
+        return gone_at
 
     @staticmethod
     def _check_done(spec, fantoma) -> str:
