@@ -26,8 +26,27 @@ class Checkpoint:
     result_summary: str
 
 
+MAX_PLAN_STEPS = 8
+
+
+def _cap_plan(subtasks: list) -> list:
+    """Keep a plan to MAX_PLAN_STEPS without losing its last step.
+
+    The plan was cut to its first five steps. The last step is the one that
+    finishes the job (Submit, Save, read the answer), so a six-step plan for
+    "create a post" filled in the title and body and never pressed "Create
+    submission" (WebArena forum task 636, 2026-12-09). Past the cap, middle
+    steps go and the last one stays: the navigator still sees the whole task,
+    so a dropped middle step can be done on the way; a dropped final step is
+    never done at all.
+    """
+    if len(subtasks) <= MAX_PLAN_STEPS:
+        return subtasks
+    return subtasks[:MAX_PLAN_STEPS - 1] + [subtasks[-1]]
+
+
 DECOMPOSE_SYSTEM = """\
-You break web tasks into 2-5 concrete steps.
+You break web tasks into 2-6 concrete steps.
 For each step, provide:
 - instruction: what to do (name specific elements, URLs, search terms)
 - mode: "interact" (forms, buttons), "read" (extract info), "find" (locate something)
@@ -169,7 +188,7 @@ class Planner:
         subtasks = _parse_subtasks(raw)
         if not subtasks:
             subtasks = [Subtask(instruction=task, mode="find", done_when="Task is complete")]
-        return subtasks[:5]
+        return _cap_plan(subtasks)
 
     def replan(self, task: str, completed: list, failed: "Subtask", page_summary: str,
                failure_reason: str = "", last_actions: list = None,
@@ -204,7 +223,7 @@ class Planner:
         subtasks = _parse_subtasks(raw)
         if not subtasks:
             return None
-        return subtasks[:5]
+        return _cap_plan(subtasks)
 
     def summarise(self, task: str, completed: list) -> str:
         gathered = []

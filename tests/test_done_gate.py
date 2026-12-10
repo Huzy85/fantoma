@@ -91,3 +91,12 @@ def test_a_question_naming_a_control_is_not_an_action():
     assert _requires_state_change("What does the Remove button say now?") is False
     assert _requires_state_change("Click Remove and wait. Tell me what it says.") is True
     assert _requires_state_change("Add two items then tell me the total") is True
+
+
+def test_editing_and_voting_tasks_need_an_action():
+    from fantoma.navigator import _requires_state_change as needs
+    assert needs("Downvote the top post")
+    assert needs("Edit my address to 1 High St")
+    assert needs("Change the price of the blue kettle to $30")
+    assert not needs("What is the latest update on order 5")
+    assert not needs("How many votes does the top post have")

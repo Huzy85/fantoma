@@ -399,3 +399,40 @@ class TestContextBesideTheControl:
         finally:
             browser.close()
             pw.stop()
+
+
+class TestCaptionBeforeTheControl:
+    """Range filters (legend "Quantity", then "from"/"to" boxes) and street
+    lines under a <label> not tied to them were refused as "gone": the stored
+    caption never matched the live box (Magento admin grid and address form,
+    2026-12-10)."""
+
+    HTML = """<fieldset><legend><span>ID</span></legend>
+      <label for="a">from</label><input id="a"><label for="b">to</label><input id="b"></fieldset>
+    <fieldset><legend><span>Quantity</span></legend>
+      <label for="c">from</label><input id="c"><label for="d">to</label><input id="d"></fieldset>
+    <div><label>Street Address</label><input value="1 Main St"><input></div>"""
+
+    _page = TestContextBesideTheControl._page
+
+    def test_group_legend_identifies_the_range_box(self):
+        from fantoma.dom.refs import _CONTEXT_JS
+        pw, browser, page = self._page()
+        try:
+            assert page.locator("#c").evaluate(_CONTEXT_JS, "Quantity") is True
+            assert page.locator("#a").evaluate(_CONTEXT_JS, "Quantity") is False
+            assert page.locator("#a").evaluate(_CONTEXT_JS, "ID") is True
+        finally:
+            browser.close()
+            pw.stop()
+
+    def test_untied_label_with_css_star_identifies_the_field(self):
+        from fantoma.dom.refs import _CONTEXT_JS
+        pw, browser, page = self._page()
+        try:
+            first = page.locator("div input").nth(0)
+            assert first.evaluate(_CONTEXT_JS, "Street Address *") is True
+            assert page.locator("#d").evaluate(_CONTEXT_JS, "Street Address *") is False
+        finally:
+            browser.close()
+            pw.stop()

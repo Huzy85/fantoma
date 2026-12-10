@@ -673,6 +673,20 @@ def _parse_aria_line(line: str) -> dict | None:
         _apply_aria_attrs(result, _attr_groups(match.group(3)))
         return result
 
+    # The same, with the value unquoted. The snapshot is YAML and quotes a
+    # value only when it must (digits, YAML specials), so a field holding
+    # plain words reads `- textbox: 321 Maple Avenue`. It matched none of the
+    # shapes here and the filled field vanished from the list. Its empty
+    # twin (the second street line) was then the only unnamed box listed,
+    # the live page had two, and every action on it was refused as
+    # ambiguous. Only value-holding roles: `- text: some words` is page
+    # text, not a control.
+    match = re.match(r'(\w+)((?:\s*\[[^\]]+\])*):\s+(\S.*?)\s*$', line)
+    if match and match.group(1) in _VALUE_ROLES:
+        result = {"role": match.group(1), "name": "", "value": match.group(3)}
+        _apply_aria_attrs(result, _attr_groups(match.group(2)))
+        return result
+
     # Match: role [attributes] (no name), with an optional trailing colon.
     #
     # The snapshot appends ":" to any element that has children, so an
@@ -785,10 +799,46 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
     current_select = None
     select_indent = -1
 
+    # Table columns, so an unlabelled box in a grid row can say which column
+    # it is in. A row of "Title" and "Number" boxes read as two identical
+    # `textbox ""` and the model typed the tracking number into the wrong one
+    # or gave up. Headers are the latest row of columnheaders in the current
+    # table; cells are counted along the current row.
+    col_heads: list = []
+    cell_no = -1
+    cell_indent = -1
+    # A menu the page drew from plain list items (Magento's grid "Actions":
+    # <span>Update attributes</span> inside <li>, with a click handler and
+    # no role). The snapshot gives only `listitem: Update attributes`, which
+    # was skipped as structure, so the menu opened and nothing in it could be
+    # clicked. Only a list that sits right after a button, the shape of a
+    # menu the button just opened, is read this way: an ordinary bullet list
+    # of text stays page text.
+    popup_indent = -1
+
     for idx, line in enumerate(lines):
         # Measure indent before parsing — needed for landmark scope tracking
         stripped = line.lstrip()
         indent = len(line) - len(stripped)
+
+        rm = re.match(r'^-\s+(table|grid|treegrid|row|columnheader|rowheader|cell|gridcell)\b', stripped)
+        if rm:
+            kind = rm.group(1)
+            if kind in ("table", "grid", "treegrid"):
+                col_heads = []
+            elif kind == "row":
+                cell_no, cell_indent = -1, -1
+            elif kind == "columnheader":
+                cell_no += 1
+                if cell_no == 0:
+                    col_heads = []
+                hm = re.match(r'^-\s+columnheader\s+' + QNAME, stripped)
+                col_heads.append(plain_name(hm.group(1)) if hm else "")
+            else:
+                cell_no += 1
+                cell_indent = indent
+        elif cell_indent >= 0 and indent <= cell_indent:
+            cell_indent = -1
 
         # Check if indent has dropped out of the current landmark scope
         if current_landmark is not None and indent <= landmark_indent:
@@ -817,6 +867,25 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
             if interactive and interactive[-1]["role"] == "link" and "_url" not in interactive[-1]:
                 interactive[-1]["_url"] = _plain_url(url_match.group(1))
             continue
+
+        if popup_indent >= 0 and indent <= popup_indent and not stripped.startswith("- list"):
+            popup_indent = -1
+        if re.match(r'^-\s+list:\s*$', stripped) and idx > 0:
+            prev = lines[idx - 1]
+            if (len(prev) - len(prev.lstrip()) == indent
+                    and re.match(r'^-\s+button\b', prev.lstrip())):
+                popup_indent = indent
+                continue
+        if popup_indent >= 0 and indent == popup_indent + 2:
+            item = re.match(r'^-\s+listitem:\s+(.+?)\s*$', stripped)
+            label = _plain_url(item.group(1)) if item else ""
+            if label and len(label) <= 60:
+                interactive.append({
+                    "role": "listitem", "name": label, "state": "",
+                    "raw": {"role": "listitem", "name": label},
+                    "_landmark": current_landmark,
+                })
+                continue
 
         parsed = _parse_aria_line(line)
         if not parsed:
@@ -878,6 +947,9 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
             inferred = ""
             if not name:
                 inferred = _neighbour_label(lines, idx, indent, role)
+                if (not inferred and cell_indent >= 0 and indent > cell_indent
+                        and 0 <= cell_no < len(col_heads)):
+                    inferred = col_heads[cell_no][:60]
 
             el = {
                 "role": role,

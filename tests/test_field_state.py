@@ -55,3 +55,17 @@ class TestEnrichFieldState:
               "raw": {"value": "user@test.com"}}
         result = enrich_field_state(el)
         assert "user@test.com" in result
+
+
+def test_unnamed_field_with_unquoted_value_is_kept():
+    """`- textbox: 321 Maple Avenue` (YAML leaves plain words unquoted) used
+    to be dropped, so a filled street line vanished from the list."""
+    from fantoma.dom.accessibility import _parse_aria_line
+    p = _parse_aria_line("- textbox: 321 Maple Avenue")
+    assert p == {"role": "textbox", "name": "", "value": "321 Maple Avenue"}
+    p = _parse_aria_line("- textbox [disabled]: 5 High St")
+    assert p["value"] == "5 High St" and p.get("disabled") is True
+    # Page text is not a control.
+    assert _parse_aria_line("- text: some words") is None
+    # Not a value role: unchanged behaviour.
+    assert _parse_aria_line("- paragraph: hello there") is None

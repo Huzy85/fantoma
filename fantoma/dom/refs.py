@@ -227,6 +227,30 @@ _CONTEXT_JS = """(el, ctx) => {
   const links = Array.from(document.querySelectorAll('a,[role=link]'))
     .filter(l => !l.contains(el) && (l.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
   if (links.length && label(links[links.length - 1]) === want) return true;
+  // A form field whose label is a <label> or <legend> the page never tied to
+  // it (no `for`, so the field has no accessible name). The stored label is
+  // the text just before the field in the snapshot, which can carry a "*"
+  // drawn by CSS that innerText does not have, so a prefix counts.
+  // A group caption counts too: a range filter reads legend "Quantity", then
+  // label "from" + box, label "to" + box. The nearest label is the box's own
+  // ("from"), so labels and legends are checked apart, plus the legend of
+  // the fieldset the box sits in.
+  const capOk = n => { const c = n ? label(n) : ''; return c.length > 1 && (c === want || want.startsWith(c)); };
+  for (const tags of ['label', 'legend']) {
+    const caps = Array.from(document.querySelectorAll(tags))
+      .filter(l => !l.contains(el) && (l.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+    if (caps.length && capOk(caps[caps.length - 1])) return true;
+  }
+  const fs = el.closest('fieldset');
+  if (fs && capOk(fs.querySelector(':scope > legend'))) return true;
+  // A box in a table cell is labelled by its column header.
+  const td = el.closest('td,th');
+  const tbl = td && td.closest('table');
+  if (tbl) {
+    const head = tbl.tHead && tbl.tHead.rows.length ? tbl.tHead.rows[tbl.tHead.rows.length - 1] : null;
+    const hc = head && head.cells[td.cellIndex];
+    if (hc && label(hc) === want) return true;
+  }
   // The words beside an unlabelled control. The snapshot runs a text node
   // into whatever text follows it ("checkbox 2 Powered by", the footer), so
   // the stored label may carry more than the page shows next to the box.
@@ -278,6 +302,22 @@ def resolve_ref(scope, ref: Ref, empty_name):
     whatever now sits at the stored position.
     """
     role, name = ref.role, ref.name
+    if role == "listitem" and name:
+        # An item of a menu drawn from plain list items. A list item has no
+        # accessible name, so it is found by its text inside a list item,
+        # and the text itself (where the click handler sits) is returned.
+        try:
+            loc = scope.get_by_role("listitem").get_by_text(name, exact=True)
+            n = loc.count()
+        except Exception:
+            n = 0
+        if n == 0:
+            return None, GONE
+        if ref.count is None or n == ref.count:
+            return loc.nth(min(ref.ordinal, n - 1)), None
+        if n == 1 and (ref.count or 0) <= 1:
+            return loc.first, None
+        return None, (SWAPPED if (ref.count or 0) > 1 else AMBIGUOUS)
     saw_many = False
     extras = bool(ref.href or ref.context)
     for exact in ((True, False) if name else (False,)):

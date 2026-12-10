@@ -42,6 +42,11 @@ _ACTION_VERBS = frozenset({
     "upload", "download", "fill", "enter", "type", "search for", "set",
     "remove", "delete", "clear", "apply", "post", "reply", "subscribe",
     "accept", "decline", "confirm", "toggle", "drag", "sort", "filter",
+    # Editing and voting verbs. Measured 2026-12-09: "upvote", "edit the
+    # address", "update the price", "create a post" were all read as look-ups,
+    # so a DONE with nothing changed was taken as success.
+    "upvote", "downvote", "vote", "edit", "update", "change", "rename",
+    "create", "save", "cancel", "follow", "unfollow", "approve", "assign",
 })
 
 # Words from the list above that are a thing as often as an instruction
@@ -50,7 +55,8 @@ _ACTION_VERBS = frozenset({
 # Measured 2026-12-08: a look-up of an order was refused DONE twice and told
 # to "act on the page", which sent the model clicking at random.
 _NOUN_VERBS = frozenset({"order", "post", "reply", "set", "filter", "sort",
-                         "check", "type", "purchase", "download", "upload"})
+                         "check", "type", "purchase", "download", "upload",
+                         "vote", "update", "change", "save", "edit"})
 _IMPERATIVE_LEAD = (r"(?:^|,\s*|\b(?:to|and|then|please|also|now|just|must|should|"
                     r"you|will|would|can|could)\s+)")
 
@@ -582,6 +588,7 @@ class Navigator:
             (subtask.instruction or "").split("\n(Already done", 1)[0])
         state_changed = False
         done_rejections = 0
+        blind_done_held = False  # a DONE sent with actions is held back once per run
         checker_unmet = ""   # last NO from the fresh-context checker, cleared on YES
         nudge = ""
         notes, history = self._notes, self._history
@@ -750,6 +757,7 @@ class Navigator:
 
             stale = set()   # positions in `actions` whose target is gone
             gone_at = None  # the first of them, when its control vanished
+            batch_start = len(steps_detail)
             for pos, (action_type, params) in enumerate(actions):
                 if pos in stale:
                     # Said once, or the model believes the whole reply ran.
@@ -761,6 +769,25 @@ class Navigator:
                             "same reply was run either")
                     continue
                 if action_type == "done":
+                    # DONE written in the same reply as a click or typing is a
+                    # guess: the model never saw what that action did. On a
+                    # forum it replied "CLICK sort menu; NOTE need to switch
+                    # to Top; DONE" and the run ended with the menu open and
+                    # nothing voted (WebArena forum 717, 2026-12-09). Show it
+                    # the page once before taking the DONE.
+                    acted = [d for d in steps_detail[batch_start:]
+                             if d.get("success") and not str(d.get("action", "")).startswith("note")]
+                    # Its own one-off allowance: it must not use up the
+                    # rejections the page checks below rely on.
+                    if requires_action and acted and not blind_done_held:
+                        blind_done_held = True
+                        log.info("Rejected DONE: sent in the same reply as %d action(s) "
+                                 "whose result the model has not seen", len(acted))
+                        nudge = ("NOT DONE YET: you said DONE in the same reply as an "
+                                 "action, before seeing what it did. Here is the page "
+                                 "now. If the whole task is finished, say DONE again; "
+                                 "otherwise carry on.")
+                        break
                     # A task that asks the agent to *do* something is not
                     # finished until something was actually done. Weak models
                     # routinely announce DONE on arriving at the right page —

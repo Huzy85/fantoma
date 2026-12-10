@@ -1123,3 +1123,25 @@ def test_a_reading_step_that_names_a_control_gets_the_list_and_clicks_nothing_bl
     assert '[0] combobox "Period"' not in prompts[0]
     assert '[0] combobox "Period"' in prompts[1]
     assert "shown to you as text only" in prompts[1]
+
+
+def test_done_in_the_same_reply_as_a_click_is_checked_against_the_page_once():
+    """"CLICK sort menu; NOTE need Top; DONE" ended a forum task with the menu
+    open and nothing voted (WebArena forum 717, 2026-12-09). The DONE comes
+    back to the model once, with the page after the click."""
+    fantoma, _ = _rig()
+    result, prompts = _run(
+        fantoma,
+        ['CLICK [0]\nNOTE "need to switch to Top"\nDONE', "DONE", "answer"],
+        subtask=Subtask("downvote the top post", "interact", "done"))
+    assert fantoma.click.call_count == 1
+    assert len(prompts) >= 2 and "said DONE in the same reply as an action" in prompts[1]
+    assert result.status == "done"
+
+
+def test_done_alone_after_a_seen_click_is_not_held_back():
+    fantoma, _ = _rig()
+    _, prompts = _run(
+        fantoma, ["CLICK [0]", "DONE", "answer"],
+        subtask=Subtask("downvote the top post", "interact", "done"))
+    assert not any("same reply as an action" in p for p in prompts)

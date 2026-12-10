@@ -154,3 +154,69 @@ class TestAccessibilityExtractorMode:
 
 
 # TestInferDomMode removed — _infer_dom_mode was in executor.py (deleted in v0.7 tool separation)
+
+
+class TestTableColumnHints:
+    """Unlabelled boxes in a grid row read as identical `textbox ""`, so the
+    model could not tell the Title box from the Number box (Magento shipment
+    tracking table, 2026-12-10). The column header is now the hint."""
+
+    SNAPSHOT = (
+        '- table:\n'
+        '  - rowgroup:\n'
+        '    - row "Carrier Title Number Action":\n'
+        '      - columnheader "Carrier"\n'
+        '      - columnheader "Title"\n'
+        '      - columnheader "Number"\n'
+        '      - columnheader "Action"\n'
+        '  - rowgroup:\n'
+        '    - row "Custom Value":\n'
+        '      - cell "Custom Value":\n'
+        '        - combobox:\n'
+        '          - option "DHL"\n'
+        '      - cell:\n'
+        '        - textbox\n'
+        '      - cell:\n'
+        '        - textbox: 1Z999\n'
+        '      - cell "":\n'
+        '        - button "Delete"\n'
+        '- textbox\n'
+    )
+
+    def test_cells_take_their_column_header(self):
+        from fantoma.dom.accessibility import extract_aria
+        out = extract_aria(_make_page(snapshot=self.SNAPSHOT), mode="form")
+        assert 'textbox "" (in: Title)' in out
+        assert 'textbox "" [value="1Z999"] (in: Number)' in out or \
+            ('(in: Number)' in out and '1Z999' in out)
+        # A box outside the table gets no column hint.
+        lines = [l for l in out.splitlines() if 'textbox ""' in l]
+        assert len(lines) == 3
+        assert sum('(in:' in l for l in lines) == 2
+
+
+class TestPopupMenuOfListItems:
+    """A menu drawn from plain <li><span> items (Magento grid "Actions")
+    was skipped as structure: it opened and nothing in it was clickable."""
+
+    def test_list_right_after_a_button_is_a_menu(self):
+        from fantoma.dom.accessibility import extract_aria
+        snap = ('- button "Actions"\n'
+                '- list:\n'
+                '  - listitem: Delete\n'
+                '  - listitem: Update attributes\n'
+                '- text: 16 records found\n')
+        out = extract_aria(_make_page(snapshot=snap), task="update attributes", mode="navigate")
+        assert 'listitem "Update attributes"' in out
+        assert 'listitem "Delete"' in out
+
+    def test_ordinary_text_list_stays_page_text(self):
+        from fantoma.dom.accessibility import extract_aria
+        snap = ('- heading "Features" [level=2]\n'
+                '- list:\n'
+                '  - listitem: Fast delivery\n'
+                '  - listitem: Free returns\n'
+                '- button "Buy"\n')
+        out = extract_aria(_make_page(snapshot=snap), task="buy", mode="navigate")
+        assert 'listitem "Fast delivery"' not in out
+        assert 'button "Buy"' in out

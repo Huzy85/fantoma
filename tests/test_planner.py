@@ -36,14 +36,28 @@ class TestSubtaskParsing:
         assert result[0].mode == "find"
         assert "Do something" in result[0].instruction
 
-    def test_caps_at_5_subtasks(self):
+    def test_six_step_plan_keeps_its_final_step(self):
+        """A 6-step "create a post" plan was cut to 5 and the Submit step
+        was never run (WebArena forum 636, 2026-12-09)."""
         lines = "\n".join(
-            f'{i}. instruction: Step {i} | mode: find | done_when: Done {i}'
-            for i in range(1, 8)
+            f'{i}. instruction: Step {i} | mode: interact | done_when: Done {i}'
+            for i in range(1, 7)
         )
         p = self._make_planner(lines)
         result = p.decompose("Big task", "Page: Home\nURL: https://a.com")
-        assert len(result) <= 5
+        assert [s.instruction for s in result] == [f"Step {i}" for i in range(1, 7)]
+
+    def test_long_plan_is_capped_but_keeps_the_last_step(self):
+        from fantoma.planner import MAX_PLAN_STEPS
+        lines = "\n".join(
+            f'{i}. instruction: Step {i} | mode: find | done_when: Done {i}'
+            for i in range(1, 13)
+        )
+        p = self._make_planner(lines)
+        result = p.decompose("Big task", "Page: Home\nURL: https://a.com")
+        assert len(result) == MAX_PLAN_STEPS
+        assert result[-1].instruction == "Step 12"
+        assert result[0].instruction == "Step 1"
 
 
 class TestModeMapping:
