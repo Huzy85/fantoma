@@ -148,6 +148,11 @@ class LLMClient:
         # is switched off through the API, as DeepSeek documents, not the prompt.
         if "deepseek.com" in (self.base_url or ""):
             payload["thinking"] = {"type": "disabled"}
+        # OpenAI's GPT-5 family refuses "max_tokens" (400, "use
+        # max_completion_tokens"), so every request failed. The newer name is
+        # accepted by every current OpenAI chat model.
+        if "api.openai.com" in (self.base_url or ""):
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
         # Any other provider-specific field, as JSON: FANTOMA_LLM_EXTRA_BODY='{"reasoning_effort":"low"}'
         extra = os.environ.get("FANTOMA_LLM_EXTRA_BODY", "").strip()
         if extra:
