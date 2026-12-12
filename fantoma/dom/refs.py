@@ -247,9 +247,19 @@ _CONTEXT_JS = """(el, ctx) => {
   const td = el.closest('td,th');
   const tbl = td && td.closest('table');
   if (tbl) {
-    const head = tbl.tHead && tbl.tHead.rows.length ? tbl.tHead.rows[tbl.tHead.rows.length - 1] : null;
-    const hc = head && head.cells[td.cellIndex];
-    if (hc && label(hc) === want) return true;
+    // Any header row above it, not only the last: Magento's legacy grids
+    // (Reviews) put the filter boxes in a second <thead> row under the
+    // names, so the last row is the box's own and has no name in it. Every
+    // type into a grid filter then failed as "element gone" (39 admin
+    // tasks, WebArena 2026-12-10).
+    const boxRow = td.parentElement;
+    const heads = Array.from(tbl.rows).filter(r => r !== boxRow && (
+      (tbl.tHead && r.parentElement === tbl.tHead) ||
+      (r.cells.length && Array.from(r.cells).every(c => c.tagName === 'TH'))));
+    for (const r of heads.reverse()) {
+      const hc = r.cells[td.cellIndex];
+      if (hc && label(hc) === want) return true;
+    }
   }
   // The words beside an unlabelled control. The snapshot runs a text node
   // into whatever text follows it ("checkbox 2 Powered by", the footer), so

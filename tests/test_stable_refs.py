@@ -436,3 +436,28 @@ class TestCaptionBeforeTheControl:
         finally:
             browser.close()
             pw.stop()
+
+
+class TestGridFilterRow:
+    """Magento's legacy grids (Reviews) put the filter boxes in a second
+    <thead> row under the column names. Only the last header row was read,
+    which is the boxes' own row, so every type into a filter box was refused
+    as "gone" (39 WebArena admin tasks, 2026-12-10)."""
+
+    HTML = """<table><thead>
+      <tr><th>ID</th><th>Title</th><th>Review</th></tr>
+      <tr><th><input id="f-id"></th><th><input id="f-title"></th><th><input id="f-review"></th></tr>
+    </thead><tbody><tr><td>1</td><td>Good</td><td>Very satisfied</td></tr></tbody></table>"""
+
+    _page = TestContextBesideTheControl._page
+
+    def test_filter_box_found_by_column_name_above_it(self):
+        from fantoma.dom.refs import _CONTEXT_JS
+        pw, browser, page = self._page()
+        try:
+            assert page.locator("#f-review").evaluate(_CONTEXT_JS, "Review") is True
+            assert page.locator("#f-title").evaluate(_CONTEXT_JS, "Title") is True
+            assert page.locator("#f-title").evaluate(_CONTEXT_JS, "Review") is False
+        finally:
+            browser.close()
+            pw.stop()
