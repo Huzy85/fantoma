@@ -8,6 +8,7 @@ import os
 import time
 from typing import Any
 
+from fantoma.dom.page_reads import safe_title
 from fantoma.browser.actions import (
     click_element, hover_element, type_into, scroll_page, native_option_target,
     select_dropdown_option,
@@ -301,11 +302,11 @@ class Fantoma:
         ctx = getattr(self._engine, '_context', None)
         tab_count = self._tab_count()
         try:
-            title = page.title()
+            title = safe_title(page)
         except Exception:
             time.sleep(1)
             try:
-                title = page.title()
+                title = safe_title(page)
             except Exception:
                 title = page.url
         return {

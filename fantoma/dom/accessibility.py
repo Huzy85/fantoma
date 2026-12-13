@@ -31,9 +31,10 @@ def page_title(page) -> str:
     search that had worked was reported as not done. Wait for the new
     document and read again; fall back to the URL.
     """
+    from fantoma.dom.page_reads import bounded
     for attempt in range(2):
         try:
-            return page.title()
+            return bounded(page.title, label="page title")
         except Exception as e:
             if attempt:
                 log.debug("Page title unavailable: %s", e)

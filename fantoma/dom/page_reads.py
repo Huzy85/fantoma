@@ -260,3 +260,14 @@ class StepMeter:
                  self.step, c["reads"] - self.c0["reads"],
                  c["evals"] - self.c0["evals"],
                  time.monotonic() - self.t0, self.prompt_chars)
+
+
+def safe_title(page) -> str:
+    """page.title() that is bounded: a page whose main thread is stuck never
+    answers title(), and one bare call hung a benchmark run for 7 hours
+    (WebArena admin 289, 2026-12-13). "" when it cannot be read."""
+    try:
+        return bounded(page.title, label="page title") or ""
+    except Exception as e:
+        log.debug("page title unavailable: %s", e)
+        return ""

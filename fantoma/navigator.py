@@ -51,6 +51,8 @@ _ACTION_VERBS = frozenset({
     # so a DONE with nothing changed was taken as success.
     "upvote", "downvote", "vote", "edit", "update", "change", "rename",
     "create", "save", "cancel", "follow", "unfollow", "approve", "assign",
+    # "Rate my floor lamp with 5 stars" was read as a look-up (shop 585, 2026-12-13).
+    "rate", "review", "comment", "like", "dislike", "thumbs up", "thumbs down",
 })
 
 # Words from the list above that are a thing as often as an instruction
@@ -60,7 +62,8 @@ _ACTION_VERBS = frozenset({
 # to "act on the page", which sent the model clicking at random.
 _NOUN_VERBS = frozenset({"order", "post", "reply", "set", "filter", "sort",
                          "check", "type", "purchase", "download", "upload",
-                         "vote", "update", "change", "save", "edit"})
+                         "vote", "update", "change", "save", "edit",
+                         "rate", "review", "comment", "like"})
 _IMPERATIVE_LEAD = (r"(?:^|,\s*|\b(?:to|and|then|please|also|now|just|must|should|"
                     r"you|will|would|can|could)\s+)")
 
@@ -336,6 +339,9 @@ Rules:
 - When the task names a place to work in (a forum, a category, a store, an
   account), use exactly that one. Do not post or change things in a
   different or default one; if the named one does not exist, NOTE that.
+- When the task says where to act from ("from the page of the top post",
+  "on the order's page"), go to that page and use the control there, even
+  when the same control also appears on another page.
 - A button that acts on a whole group (Reorder, Add all to cart, Select
   all, Mass action) is not a way to act on one item of that group. Open
   the item itself and use its own control.

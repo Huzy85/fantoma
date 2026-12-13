@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote_plus, urlparse
 
+from fantoma.dom.page_reads import safe_title
 from fantoma.action_cache import ActionCache
 from fantoma.browser_tool import Fantoma
 from fantoma.llm.client import LLMClient
@@ -262,7 +263,7 @@ class Agent:
             page = self.fantoma._engine.get_page()
             result.final_url = page.url or ""
             try:
-                result.final_title = page.title() or ""
+                result.final_title = safe_title(page) or ""
             except Exception:
                 pass
         except Exception:
@@ -782,7 +783,7 @@ class Agent:
         try:
             page = self.fantoma._engine.get_page()
             url = page.url
-            title = page.title()
+            title = safe_title(page)
             # Get headings from navigate-mode ARIA (they appear as "(hN) ..." lines)
             aria = self.fantoma._dom.extract(page, mode="navigate")
             headings = [

@@ -1,6 +1,9 @@
 """DOM extractor — converts a live page into a numbered text map for LLM consumption."""
 
+import logging
 from typing import Any, Optional
+
+log = logging.getLogger("fantoma.extractor")
 
 
 # JavaScript executed inside the browser to collect all interactive elements
@@ -243,11 +246,19 @@ class DOMExtractor:
             Formatted string for LLM consumption with numbered interactive
             elements and key page text.
         """
-        title = page.title()
+        # Bounded: a page whose main thread is stuck answered neither call,
+        # and the run hung for 7 hours (WebArena admin 289, 2026-12-13).
+        from fantoma.dom.accessibility import page_title
+        from fantoma.dom.page_reads import safe_evaluate
+        title = page_title(page)
         url = page.url
 
         # Single bulk JS call for speed
-        data = page.evaluate(_EXTRACT_JS)
+        try:
+            data = safe_evaluate(page, _EXTRACT_JS, label="dom extract")
+        except Exception as e:
+            log.warning("DOM extraction failed: %s", e)
+            return f"Page: {title}\nURL: {url}\n\nInteractive elements: none found (the page did not answer)"
         elements = data.get("elements", [])
 
         # Smart prioritisation: visible text inputs + suggestions first, skip hidden/footer inputs
@@ -391,7 +402,8 @@ class DOMExtractor:
         # Final fallback: re-query all elements and pick by index
         # _GET_ELEMENT_JS uses 1-based indexing internally
         try:
-            result = page.evaluate(_GET_ELEMENT_JS, index + 1)
+            from fantoma.dom.page_reads import safe_evaluate
+            result = safe_evaluate(page, _GET_ELEMENT_JS, index + 1, label="element by index")
             if result:
                 return page.query_selector(result)
         except Exception:

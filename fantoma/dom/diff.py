@@ -1,6 +1,7 @@
 """Page change detection — determines if an action had an effect."""
 
 import hashlib
+from fantoma.dom.page_reads import safe_title
 
 
 _DOM_HASH_JS = """
@@ -54,7 +55,7 @@ class PageDiff:
             Dict with url, title, dom_hash, and element_count.
         """
         url = page.url
-        title = page.title()
+        title = safe_title(page)
         dom_structure = page.evaluate(_DOM_HASH_JS)
         dom_hash = hashlib.sha256(dom_structure.encode("utf-8", errors="replace")).hexdigest()[:16]
         element_count = page.evaluate(_COUNT_INTERACTIVE_JS)

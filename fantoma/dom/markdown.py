@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
+from fantoma.dom.page_reads import safe_title
 
 log = logging.getLogger("fantoma.markdown")
 
@@ -382,7 +383,7 @@ def page_to_markdown(
         result = {}
     if error:
         try:
-            title, url = page.title(), page.url
+            title, url = safe_title(page), page.url
         except Exception:
             title, url = "", ""
         result = {"title": title if isinstance(title, str) else "",

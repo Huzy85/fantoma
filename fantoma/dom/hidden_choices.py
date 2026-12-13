@@ -77,7 +77,8 @@ _JS = r"""(maxGroups) => {
 def hidden_choices(page) -> list[str]:
     """One line per group of hidden inputs, saying what is chosen. Never raises."""
     try:
-        groups = page.evaluate(_JS, MAX_GROUPS)
+        from fantoma.dom.page_reads import safe_evaluate
+        groups = safe_evaluate(page, _JS, MAX_GROUPS, label="hidden choices")
     except Exception as e:
         log.debug("hidden choice read failed: %s", e)
         return []
