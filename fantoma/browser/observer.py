@@ -10,6 +10,7 @@ Limitations:
 """
 import logging
 import time
+from urllib.parse import urlparse
 
 log = logging.getLogger("fantoma.observer")
 
@@ -206,6 +207,11 @@ class _NavWatch:
         # answer comes, so "the page stopped changing" passes too early. The
         # 1-3 s pause after every click used to cover this by accident.
         self.calls = {}
+        # When the site last accepted a write (POST, PUT, PATCH, DELETE
+        # answered below 400 by the page's own host). A form edited and never
+        # saved leaves this behind the edit: the DONE gate reads it.
+        self.last_write = 0.0
+        page.on("response", lambda r: self._responded(page, r))
         page.on("request", lambda r: self._asked(page, r))
         page.on("requestfinished", self._answered)
         page.on("requestfailed", self._failed)
@@ -219,6 +225,17 @@ class _NavWatch:
                 if len(self.calls) > 200:
                     self.calling()
                 self.calls[request] = time.monotonic()
+        except Exception:
+            pass
+
+    def _responded(self, page, response):
+        try:
+            request = response.request
+            if request.method in ("GET", "HEAD", "OPTIONS") or response.status >= 400:
+                return
+            if urlparse(request.url).hostname != urlparse(page.url).hostname:
+                return              # an analytics beacon is not the site saving
+            self.last_write = time.monotonic()
         except Exception:
             pass
 
@@ -263,6 +280,13 @@ def watch_navigation(page) -> None:
         page._fantoma_nav = _NavWatch(page)
     except Exception as e:
         log.debug("navigation watch not installed: %s", e)
+
+
+def last_write(page) -> float:
+    """time.monotonic() of the last write the page's own site accepted, 0.0 if none
+    (or if nothing is watching the page)."""
+    nav = getattr(page, "_fantoma_nav", None)
+    return nav.last_write if isinstance(nav, _NavWatch) else 0.0
 
 
 def wait_for_navigation(page, timeout: int = NAV_WAIT_MS) -> bool:

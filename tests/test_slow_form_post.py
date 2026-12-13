@@ -139,7 +139,7 @@ def test_nothing_asked_for_means_no_wait():
     page = _Page()
     observer.watch_navigation(page)
     observer.watch_navigation(page)                      # a second call changes nothing
-    assert len(page.handlers) == 4
+    assert len(page.handlers) == 5                   # request, requestfinished, requestfailed, framenavigated, response
     assert observer.wait_for_navigation(page) is False and page.waited == 0
     # a picture, or a page loading inside a frame, is not the tab moving
     page.handlers["request"](_Request(page.main_frame, nav=False))

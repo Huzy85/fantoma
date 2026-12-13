@@ -1145,3 +1145,57 @@ def test_done_alone_after_a_seen_click_is_not_held_back():
         fantoma, ["CLICK [0]", "DONE", "answer"],
         subtask=Subtask("downvote the top post", "interact", "done"))
     assert not any("same reply as an action" in p for p in prompts)
+
+
+# ── unsaved edits (WebArena admin 503/539, forum 596/605, 2026-12-12) ───────
+
+def _typing_rig():
+    fantoma, state = _rig()
+    fantoma._dom.extract.return_value = '[0] textbox "Nickname"'
+    fantoma._dom.signature.return_value = ("textbox", "Nickname")
+    fantoma.type_text.return_value = {"success": True, "state": {}}
+    return fantoma, state
+
+
+def test_done_after_typing_with_no_save_is_held_once():
+    fantoma, _ = _typing_rig()
+    result, prompts = _run(fantoma, ['TYPE [0] "Bob"', "DONE", "DONE", "answer"],
+                           subtask=Subtask("change the nickname to Bob", "interact", "done"))
+    assert any("site has not received a save" in p for p in prompts)
+    assert result.status == "done"          # the second DONE is taken
+
+
+def test_done_after_a_save_the_site_accepted_is_not_held():
+    fantoma, _ = _typing_rig()
+    with patch("fantoma.browser.observer.last_write", return_value=1e12):
+        _, prompts = _run(fantoma, ['TYPE [0] "Bob"', "DONE", "answer"],
+                          subtask=Subtask("change the nickname to Bob", "interact", "done"))
+    assert not any("site has not received a save" in p for p in prompts)
+
+
+def test_a_task_that_says_do_not_submit_is_not_pushed_to_save():
+    fantoma, _ = _typing_rig()
+    _, prompts = _run(fantoma, ['TYPE [0] "Bob"', "DONE", "answer"],
+                      subtask=Subtask("fill the nickname with Bob but do not submit",
+                                      "interact", "done"))
+    assert not any("site has not received a save" in p for p in prompts)
+
+
+# ── answers read off page 1 of a longer list (shop 124, admin 289, 2026-12-12) ─
+
+def test_list_continues_needs_a_total_and_a_live_pager():
+    from fantoma.navigator import _list_continues
+    page = 'Content:\n94 records found\n[3] button "Next"\n[4] link "Page 2"'
+    assert _list_continues(page) == "94 records found"
+    assert _list_continues('94 records found\n[3] button "Next" [disabled]') == ""
+    assert _list_continues('[3] button "Next"') == ""
+    assert _list_continues('Items 1-12 of 54\n[9] link "2"') == "Items 1-12 of 54"
+    assert _list_continues('Items 1-12 of 54\n[9] link "Previous"') == ""
+
+
+def test_read_task_done_on_page_one_of_a_long_list_is_held_once():
+    fantoma, _ = _rig()
+    fantoma._dom.extract.return_value = '[0] link "Next"\n94 records found'
+    result, prompts = _run(fantoma, ["DONE", "DONE", "answer"])
+    assert any("may not be the whole list" in p for p in prompts)
+    assert result.status == "done"

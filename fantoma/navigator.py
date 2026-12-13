@@ -32,6 +32,10 @@ _LOG_RAW = os.environ.get("FANTOMA_LOG_RAW", "").lower() in ("1", "true", "yes")
 # a "do something" task was carried out.
 _STATE_CHANGING = frozenset({"click", "type_text", "select", "press_key"})
 
+# A task that says not to submit: the unsaved-edit hold must not push it to.
+_NO_SUBMIT = re.compile(r"\b(?:do not|don't|dont|without|never)\s+(?:submit|sav|send|post|confirm)",
+                        re.I)
+
 # Imperatives that mean the task is not complete until the page changes.
 # Kept deliberately narrow: a false positive here blocks DONE on a read-only
 # task and burns the whole step budget, which is worse than the bug being fixed.
@@ -129,6 +133,32 @@ def _requires_state_change(instruction: str) -> bool:
             if re.search(rf"{lead}{re.escape(verb)}\b", sentence):
                 return True
     return False
+
+
+_LIST_TOTAL = re.compile(
+    r"\b\d[\d,]*\s+records?\s+found\b"
+    r"|\b(?:items?|results?|showing)\s+\d[\d,]*\s*(?:-|to|–)\s*\d[\d,]*\s+of\s+\d[\d,]*\b"
+    r"|\bpage\s+\d+\s+of\s+\d+\b", re.I)
+_PAGER_LINE = re.compile(r'\]\s+(?:link|button)\s+"([^"]+)"(.*)$', re.M)
+
+
+def _list_continues(page_text: str) -> str:
+    """The page's own words for a list that runs past this page, or "".
+
+    Needs both: a stated total ("94 records found", "Items 1-12 of 54") and
+    an enabled control to another page (Next, Page 2, "2").
+    """
+    m = _LIST_TOTAL.search(page_text or "")
+    if not m:
+        return ""
+    from fantoma.dom.accessibility import is_paging_control
+    for name, rest in _PAGER_LINE.findall(page_text):
+        if "disabled" in rest.lower():
+            continue
+        if is_paging_control({"role": "link", "name": name}) and not re.fullmatch(
+                r"(?:page\s+)?(?:previous|prev|first|newer|1)", name.strip(), re.I):
+            return m.group(0)
+    return ""
 
 
 def _same_site_scheme(url: str, current_url: str) -> str:
@@ -303,6 +333,14 @@ Rules:
   offer that action (the item can no longer be changed, there is no such
   option), do not carry out a similar one instead: NOTE that it is not
   possible and why, then say DONE.
+- When the task names a place to work in (a forum, a category, a store, an
+  account), use exactly that one. Do not post or change things in a
+  different or default one; if the named one does not exist, NOTE that.
+- A button that acts on a whole group (Reorder, Add all to cart, Select
+  all, Mass action) is not a way to act on one item of that group. Open
+  the item itself and use its own control.
+- Before you save a change, check the page shows the item the task names
+  (its name, number or title). Editing the wrong item is worse than none.
 - To fill a form: TYPE each field, then CLICK submit, all in one response.
 - After typing in a search field, add PRESS Enter.
 - BACK returns to the previous page (use when current page is a dead end).
@@ -348,6 +386,9 @@ Rules:
 - If the page contains partial information, extract what is available.
 - Address every criterion in the task explicitly.
 - If information is not on the page, say exactly what is missing.
+- When the task sets conditions (a date, a status, a price range, a name)
+  and nothing shown meets all of them, say that no item matches. Never give
+  the nearest item that meets only some conditions as if it were the answer.
 - Report every relevant value that appears in the page content below. Titles, prices, dates, specs, pronunciations, descriptions — extract and state them, paraphrasing naturally where that reads better than a raw quote.
 - Do not invent values from general knowledge that are not in the page content. If a specific asked-for value is genuinely absent from the page, note which value is missing — never default to "not on page" when the page actually contains the answer.
 - When notes from earlier pages are given, use them together with the page content. An answer that spans several pages (a count, a total, a list) needs both.
@@ -589,6 +630,11 @@ class Navigator:
         state_changed = False
         done_rejections = 0
         blind_done_held = False  # a DONE sent with actions is held back once per run
+        last_edit, last_edit_url = 0.0, ""   # when a field was last typed into or set
+        unsaved_held = False     # a DONE after an unsaved edit is held back once per run
+        partial_held = False     # a DONE read off page 1 of a longer list, held back once
+        aria = ""
+        no_submit = bool(_NO_SUBMIT.search(subtask.instruction or ""))
         checker_unmet = ""   # last NO from the fresh-context checker, cleared on YES
         nudge = ""
         notes, history = self._notes, self._history
@@ -811,6 +857,46 @@ class Navigator:
                         )
                         break  # abandon the rest of this batch, re-prompt
 
+                    # An answer read off the first page of a longer list.
+                    # "94 records found" over 20 rows and a Next button: the
+                    # model counted or summed the rows it could see and
+                    # answered (WebArena shop 124, 279, admin 289, 291,
+                    # 2026-12-12). Held once: it may already have them all.
+                    if not requires_action and not partial_held:
+                        total = _list_continues(aria)
+                        if total:
+                            partial_held = True
+                            log.info("Rejected DONE: list continues (%s)", total)
+                            nudge = (f"NOT DONE YET: this page says \"{total}\" and has "
+                                     "controls for more pages, so the rows you can see may "
+                                     "not be the whole list. If your answer depends on the "
+                                     "whole list, read the other pages (or raise the number "
+                                     "shown per page) and keep NOTEs of each page first. If "
+                                     "you already have every row you need, say DONE again.")
+                            break
+
+                    # Fields typed into and never saved. The model filled a
+                    # form, read its own typing back off the page and said
+                    # DONE; the site never got the change (WebArena shop
+                    # admin 503, 539, 543, forum 596, 605, 2026-12-12). The
+                    # page watcher notes every write the site accepts; none
+                    # since the last edit, on the same page, means unsaved.
+                    # Held once only: some tasks really are fill-only.
+                    if (requires_action and last_edit and not unsaved_held and not no_submit
+                            and not (spec is not None and spec.action == "search")):
+                        from fantoma.browser.observer import last_write
+                        pg = fantoma._engine.get_page()
+                        if pg.url == last_edit_url and last_write(pg) < last_edit:
+                            unsaved_held = True
+                            log.info("Rejected DONE: fields edited but the site has "
+                                     "accepted no save since")
+                            nudge = ("NOT DONE YET: you changed fields on this page, but "
+                                     "the site has not received a save since. If the task "
+                                     "needs the change kept, press the page's Save, Submit, "
+                                     "Post or Update button and check the result. If the "
+                                     "task only asks to fill the form, say DONE again.")
+                            break
+
                     # The model saying DONE is a claim; the page is the
                     # evidence. Both 7B and 14B models reported success on
                     # an untouched dropdown, an empty box and a rejected
@@ -1022,6 +1108,8 @@ class Navigator:
                 if result.get("success", False):
                     if action_type in _STATE_CHANGING:
                         state_changed = True
+                    if action_type in ("type_text", "select"):
+                        last_edit, last_edit_url = time.monotonic(), fantoma._engine.get_page().url
                     needs_sig = "element_id" in params
                     if action_type == "webmcp_call":
                         replay_ok = False  # page tools are not replayable from a cache
@@ -1307,6 +1395,10 @@ class Navigator:
             rendered = page_to_markdown(page, main_only=False, include_links=False,
                                         max_chars=12000)
             body = rendered["markdown"] or aria_text_fallback(page)[:12000]
+            from fantoma.dom.hidden_choices import hidden_choices
+            chosen = hidden_choices(page)
+            if chosen:
+                body = "Chosen options:\n" + "\n".join(f"- {c}" for c in chosen) + "\n\n" + body
             body = getattr(self, "_secrets", SecretStore()).mask(body, page.url)
             title = rendered["title"]
             content = wrap_untrusted(f"Page title: {title}\nURL: {page.url}\n\n{body}", page.url)

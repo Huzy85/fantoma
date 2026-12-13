@@ -1003,6 +1003,15 @@ def extract_aria(page, max_elements: int = None, max_headings: int = None, task:
             output.append(f"  {m}")
         output.append("")
 
+    # Star ratings and swatches with hidden inputs: say which one is chosen.
+    from fantoma.dom.hidden_choices import hidden_choices
+    chosen = hidden_choices(page)
+    if chosen:
+        output.append("Chosen options:")
+        for c in chosen:
+            output.append(f"  {c}")
+        output.append("")
+
     if interactive:
         # Deliberately NOT deduplicated. Every element here is an interactive
         # control, and repeated controls are almost always distinct targets:
