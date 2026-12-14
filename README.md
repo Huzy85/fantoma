@@ -12,7 +12,7 @@ mcp-name: io.github.Huzy85/fantoma
 
 No vision model, no pixel coordinates, no mouse telemetry. A step sends about 3,000 characters of text, roughly 850 tokens, measured over 1,530 model steps of the flow benchmark below. The first 490 or so are fixed instructions that a server can cache. A screenshot alone costs 1,000-5,000 tokens, which is what makes a small model on your own hardware practical.
 
-**What that buys you, and what it does not.** Reading pages works on a small local model. In a 31-site run across 9 models, a 35B local MoE scored 30/31, matching the best cheap API models and beating most of them. That run included sites that block conventional scrapers. Multi-step *interaction* is a different story: the same local model completed 1 of 6 login and form flows, while a frontier API model completed all of them. So extraction on your own hardware is real. For interaction, Fantoma now does the common steps itself (log in, search, pick an option, type into a field, tick a box, add a named item to the cart) and checks the page afterwards, so the model is only asked about what code cannot settle. On GitHub's machines with qwen2.5 7B and 14B, those steps pass with no model action at all ([details](#small-models-on-real-sites)). On a 20-flow benchmark of 5-10 step journeys (checkout, sign-up, dialogs, dynamic pages), a 35B local MoE, Gemma 4 26B and DeepSeek's API each went from 30-37 of 60 runs to 60 of 60 in 0.13 ([details](#three-model-flow-benchmark-november-2026)). Open-ended multi-page flows still need a stronger model. Several jobs need no model at all:
+**What that buys you, and what it does not.** Reading pages works on a small local model. In a 31-site run across 9 models, a 35B local MoE scored 30/31, matching the best cheap API models and beating most of them. That run included sites that block conventional scrapers. Multi-step *interaction* is a different story: the same local model completed 1 of 6 login and form flows, while a frontier API model completed all of them. So extraction on your own hardware is real. For interaction, Fantoma now does the common steps itself (log in, search, pick an option, type into a field, tick a box, add a named item to the cart) and checks the page afterwards, so the model is only asked about what code cannot settle. On GitHub's machines with qwen2.5 7B and 14B, those steps pass with no model action at all ([details](#small-models-on-real-sites)). On a 20-flow benchmark of 5-10 step journeys (checkout, sign-up, dialogs, dynamic pages), a 35B local MoE, Gemma 4 26B and DeepSeek's API each went from 30-37 of 60 runs to 60 of 60 in 0.13 ([details](#three-model-flow-benchmark-november-2026)). On 475 tasks of the WebArena-Verified benchmark (shop, forum and shop admin sites), the same kind of local model passed 271, or 57% ([details](#webarena-verified-december-2026)). Open-ended multi-page flows still need a stronger model. Several jobs need no model at all:
 
 ```bash
 pip install fantoma
@@ -756,6 +756,19 @@ Leaderboard scores are over the full WebVoyager suite, not the same 5-task pilot
 ## Test Results
 
 **Continuous checks.** Every push runs 860+ unit tests, including real-browser cases, on GitHub Actions. A live check (`tools/live_read_check.py`) runs on every push and weekly with both Camoufox and Chromium: it reads public pages and requires text only the correct page contains, then ticks a checkbox and chooses a dropdown option on public practice pages, reading the result back from the live page. It uses no LLM, so a failure is Fantoma's.
+
+### WebArena-Verified (December 2026)
+
+[WebArena-Verified](https://github.com/ServiceNow/webarena-verified) 1.2.3 runs real copies of web apps in Docker and grades each task with its own checker, which looks at the answer and at what the site received. Three of its five sites were installed: the shop front, the forum and the shop admin, 475 of the 812 tasks. The model was Qwen4-35B-A3B on one home mini PC, text only, at most 40 steps and 15 minutes per task. The runner is `benchmark/webarena/run_webarena.py`.
+
+| Site | Passed |
+|---|---|
+| Shop front | 108 of 187 (58%) |
+| Forum | 76 of 106 (72%) |
+| Shop admin | 87 of 182 (48%) |
+| **All three** | **271 of 475 (57%)** |
+
+Read it with three limits in mind. It covers three of the five sites, so it is not a leaderboard entry; published WebArena scores cover all 812 tasks. The fixes in the [changelog](CHANGELOG.md) under Unreleased were found by reading failed runs on these same sites, so this is not a blind test, although none of the fixes is keyed to a task. And a second run of the same code moves some tasks either way: earlier full runs this month scored 251 to 261. Per-task results: `benchmark/webarena/results-2026-12-14.md`.
 
 ### Three-model flow benchmark (November 2026)
 

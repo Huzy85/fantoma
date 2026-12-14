@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Found by running the agent (`Agent.run`) with a local model on the WebArena-Verified shop and forum sites and reading each failed run step by step.
+Found by running the agent (`Agent.run`) with a local model on the WebArena-Verified shop, forum and shop admin sites and reading each failed run step by step.
 
 ### Fixed
 - A link, button or heading with a quote mark in its name was listed cut short at the quote and could not be clicked.
@@ -33,11 +33,19 @@ Found by running the agent (`Agent.run`) with a local model on the WebArena-Veri
 - A plan that opened with a sentence ("Looking at the page, here is the plan:") had that sentence run as its first step.
 - A stuck run no longer falls back to a Google search of the task text when the site is on a local address or the task changes something on the site.
 
+- **Star ratings and switches drawn as pictures are read.** When a group of radio buttons or checkboxes is hidden behind styled labels (five stars, a toggle), the page list carries a "Chosen options:" line such as "Rating: 4 selected, of 5 options". Before, the model saw five identical stars and guessed.
+- A DONE right after typing into a form, with no save the site has received since, is held back once with a reminder. Tasks that say not to submit are left alone.
+- A DONE on a read task while the page says there are more results and a working next-page control exists is held back once.
+- Every page title and page-script read now has a time limit. A page whose main thread was stuck never answered `title()` in the fallback reader and held a run for 7 hours.
+- Rate, review, comment, like and thumbs up/down tasks now count as tasks that must change the page.
+- A filter box in a table grid is found by any header row above it, not only the last one (Magento's review grid puts its filters in the last row).
+- Requests to api.openai.com send `max_completion_tokens`, which newer OpenAI models require.
 ### Added
 - **`hover`.** `Fantoma.hover(n)`, `fantoma hover N`, `fantoma_act` with `action="hover"`, and `HOVER [n]` for the agent open a menu that shows only while the mouse rests on its heading. The page gets the hover events first; when nothing answers them (a menu shown by a CSS `:hover` rule) the real pointer is moved there.
 - When the task spells out the name of a link that sits inside a closed menu (a shop's category menu), the agent is shown that link's path and address.
 
 ### Changed
+- The agent is told to work in the place the task names (a forum, category or account), to act from the page the task names, to avoid whole-group buttons (Reorder, Add all to cart, Select all) when one item is meant, and to say no item matches rather than give the nearest one.
 - A planned step is shown the whole task above its own instruction, so names and quoted wording are there to copy.
 - The agent is told not to carry out a similar action when the one asked for is not offered, and to say so.
 - **The agent keeps notes.** A `NOTE` action stores a finding; notes and the list of actions taken are shown at every later step and passed to the planner phase and the final answer. A run no longer forgets what it read two pages ago.
